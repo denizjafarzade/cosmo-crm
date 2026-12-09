@@ -21,6 +21,28 @@ r.get('/', (req, res) => {
   res.json(db.prepare(sql).all(...params));
 });
 
+// Former students with their totals in one query, for the archive list.
+// Registered before '/:id' so "former" is not read as a student id.
+r.get('/former', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const params = [];
+  let where = 's.active = 0';
+  if (q) { where += ' AND (s.name LIKE ? OR s.surname LIKE ? OR s.whatsapp_number LIKE ?)'; params.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+  const rows = db.prepare(`
+    SELECT s.id, s.name, s.surname, s.whatsapp_number, s.parent_whatsapp, s.level,
+           s.created_at, s.deactivated_at, lg.name AS last_group_name,
+           (SELECT COUNT(*) FROM lessons l WHERE l.student_id = s.id AND l.absent = 0) AS attended,
+           (SELECT COUNT(*) FROM lessons l WHERE l.student_id = s.id AND l.absent = 1) AS absent,
+           (SELECT MIN(occurred_at) FROM lessons l WHERE l.student_id = s.id) AS first_lesson,
+           (SELECT MAX(occurred_at) FROM lessons l WHERE l.student_id = s.id) AS last_lesson,
+           (SELECT COALESCE(SUM(amount), 0) FROM payments p WHERE p.student_id = s.id) AS total_paid
+    FROM students s
+    LEFT JOIN groups lg ON lg.id = s.last_group_id
+    WHERE ${where}
+    ORDER BY COALESCE(s.deactivated_at, last_lesson, s.updated_at) DESC`).all(...params);
+  res.json(rows);
+});
+
 r.get('/:id', (req, res) => {
   const row = db.prepare(`SELECT s.*, g.name as group_name, c.name as coach_name
     FROM students s
@@ -115,9 +137,66 @@ r.put('/:id', (req, res) => {
 // history) but detaches them from any group and pause state, so they never
 // factor into future lessons, payments, or reminders again.
 r.delete('/:id', (req, res) => {
-  db.prepare(`UPDATE students SET active = 0, group_id = NULL, coach_id = NULL,
+  // Remember which group they left and when, so the archive can still answer
+  // "who did they study with, and until when" after group_id is cleared.
+  db.prepare(`UPDATE students SET active = 0,
+    last_group_id = COALESCE(group_id, last_group_id),
+    deactivated_at = datetime('now'),
+    group_id = NULL, coach_id = NULL,
     suspended_until_lesson = NULL, updated_at = datetime('now') WHERE id = ?`).run(req.params.id);
   res.json({ ok: true });
+});
+
+// Bring a former student back: they return unassigned, so the coach picks the
+// group explicitly rather than silently landing in whichever one they left.
+r.post('/:id/reactivate', (req, res) => {
+  const s = db.prepare('SELECT id, active FROM students WHERE id = ?').get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'Student not found' });
+  if (s.active) return res.status(409).json({ error: 'Student is already active' });
+  db.prepare(`UPDATE students SET active = 1, deactivated_at = NULL,
+    updated_at = datetime('now') WHERE id = ?`).run(req.params.id);
+  res.json({ ok: true, id: s.id });
+});
+
+// Everything on record for one student, active or former: the period they
+// were taught, attendance, payments and which group they were in.
+r.get('/:id/history', (req, res) => {
+  const s = db.prepare(`SELECT s.*, g.name AS group_name, lg.name AS last_group_name, c.name AS coach_name
+    FROM students s
+    LEFT JOIN groups g ON g.id = s.group_id
+    LEFT JOIN groups lg ON lg.id = s.last_group_id
+    LEFT JOIN coaches c ON c.id = s.coach_id
+    WHERE s.id = ?`).get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'Student not found' });
+
+  const lessons = db.prepare(`SELECT l.id, l.occurred_at, l.lesson_number, l.slot_time,
+      l.absent, l.is_excused, l.counts_toward_payment, g.name AS group_name
+    FROM lessons l LEFT JOIN groups g ON g.id = l.group_id
+    WHERE l.student_id = ? ORDER BY l.occurred_at DESC`).all(req.params.id);
+
+  const payments = db.prepare(
+    'SELECT id, amount, lessons_covered, confirmed_at, notes FROM payments WHERE student_id = ? ORDER BY confirmed_at DESC'
+  ).all(req.params.id);
+
+  const span = db.prepare(`SELECT MIN(occurred_at) AS first_lesson, MAX(occurred_at) AS last_lesson
+    FROM lessons WHERE student_id = ?`).get(req.params.id);
+
+  res.json({
+    student: s,
+    summary: {
+      attended: lessons.filter(l => !l.absent).length,
+      absent_excused: lessons.filter(l => l.absent && l.is_excused).length,
+      absent_unexcused: lessons.filter(l => l.absent && !l.is_excused).length,
+      total_paid: payments.reduce((sum, p) => sum + (p.amount || 0), 0),
+      payment_count: payments.length,
+      first_lesson: span.first_lesson,
+      last_lesson: span.last_lesson,
+      joined_at: s.created_at,
+      left_at: s.deactivated_at,
+    },
+    lessons,
+    payments,
+  });
 });
 
 // Mark excused absence

@@ -370,6 +370,33 @@ for (const [col, type] of Object.entries(REG_ONLY_COLUMNS)) {
 if (!columnExists('students', 'payment_excuse_reason')) {
   db.exec('ALTER TABLE students ADD COLUMN payment_excuse_reason TEXT');
 }
+
+// --- Former students ---
+// Deactivating a student detaches them from their group so they never factor
+// into future lessons or reminders. That left no record of when they stopped
+// or whom they studied with, so the archive could not answer either question.
+// These two columns keep that history without putting the row back into any
+// active-group query, which all still filter on active = 1.
+if (!columnExists('students', 'deactivated_at')) {
+  db.exec('ALTER TABLE students ADD COLUMN deactivated_at TEXT');
+  // Deliberately not backfilled. updated_at looks like the deactivation date
+  // but is simply the last time the row was written, so any later edit
+  // overwrites it — backfilling from it stamps every old student with one
+  // meaningless date. Students archived before this column existed keep a
+  // null here, and the archive shows their last recorded lesson instead,
+  // which is real. New deactivations record the date properly.
+}
+if (!columnExists('students', 'last_group_id')) {
+  db.exec('ALTER TABLE students ADD COLUMN last_group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL');
+  // Recover the group for already-archived students from their lesson rows,
+  // which still carry the group each lesson belonged to.
+  const n = db.prepare(`UPDATE students SET last_group_id = (
+      SELECT group_id FROM lessons
+       WHERE lessons.student_id = students.id AND lessons.group_id IS NOT NULL
+       ORDER BY occurred_at DESC LIMIT 1)
+    WHERE active = 0 AND last_group_id IS NULL`).run().changes;
+  if (n) console.log(`[DB] Recovered last_group_id for ${n} former student(s) from lesson history`);
+}
 // Remembers the last overdue count we warned about, so the same warning is not
 // re-sent on every scheduler tick.
 if (!columnExists('students', 'overdue_warned_at_lessons')) {

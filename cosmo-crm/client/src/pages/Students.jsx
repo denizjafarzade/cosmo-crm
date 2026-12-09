@@ -3,6 +3,7 @@ import { FiPlus, FiEdit2, FiTrash2, FiDollarSign, FiX, FiCalendar, FiRefreshCw, 
 import { t } from '../i18n';
 import api from '../api';
 import AttendanceCalendar from './AttendanceCalendar';
+import FormerStudents from './FormerStudents';
 
 // Level keys stored in the database. 'beginner', 'intermediate', 'advanced' are the
 // original values kept as-is for backward compatibility with existing student records.
@@ -45,6 +46,7 @@ export default function Students() {
   const [removeFor, setRemoveFor] = useState(null);
   const [refreshingId, setRefreshingId] = useState(null);
   const [adjustingId, setAdjustingId] = useState(null);
+  const [view, setView] = useState('active'); // 'active' | 'former'
   const [suspendFor, setSuspendFor] = useState(null);
   const [suspendLessons, setSuspendLessons] = useState(4);
   const [suspendIndefinite, setSuspendIndefinite] = useState(false);
@@ -201,6 +203,29 @@ export default function Students() {
   const sections = [queueBucket, ...groupBuckets].filter(b => b.students.length > 0);
   let seq = 0; // running row number across every section, reset fresh each render
 
+  const viewToggle = (
+    <div style={{ display: 'flex', gap: 6, marginBottom: '1rem', flexWrap: 'wrap' }}>
+      {[['active', t('former.tabActive')], ['former', t('former.tabFormer')]].map(([id, label]) => (
+        <button key={id} type="button" onClick={() => setView(id)}
+          className={view === id ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (view === 'former') {
+    return (
+      <>
+        <div className="page-header"><h1>{t('students.title')}</h1></div>
+        <div className="page-body">
+          {viewToggle}
+          <FormerStudents onReactivated={load} />
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
       <div className="page-header">
@@ -208,6 +233,7 @@ export default function Students() {
         <button className="btn btn-primary" onClick={openAdd}><FiPlus /> {t('students.add')}</button>
       </div>
       <div className="page-body">
+        {viewToggle}
         <div className="filters-bar">
           <select className="form-input" value={filters.level} onChange={e => setFilters(f => ({ ...f, level: e.target.value }))}>
             <option value="">{t('students.allLevels')}</option>

@@ -62,6 +62,9 @@ const api = {
   confirmPayment: (id, data) => request(`/students/${id}/pay`, { method: 'POST', body: data }),
   setPaymentReason: (id, reason) => request(`/students/${id}/payment-reason`, { method: 'POST', body: { reason } }),
   adjustLessons: (id, delta) => request(`/students/${id}/adjust-lessons`, { method: 'POST', body: { delta } }),
+  studentHistory: (id) => request(`/students/${id}/history`),
+  formerStudents: (q = '') => request(`/students/former${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  reactivateStudent: (id) => request(`/students/${id}/reactivate`, { method: 'POST' }),
   refreshRatings: (id) => request(`/students/${id}/refresh-ratings`, { method: 'POST' }),
   delayPayment: (id, days) => request(`/students/${id}/delay`, { method: 'POST', body: { days } }),
 
