@@ -1,0 +1,63 @@
+import React from 'react';
+import { FiDollarSign } from 'react-icons/fi';
+import { t, formatDate } from '../i18n';
+
+// Current students who owe 3 or more whole months in a row. The rows come from
+// the server; paying and noting a reason reuse the Students page's own modals.
+export default function LongOverdueStudents({ rows, onPay, onReason, onHistory }) {
+  return (
+    <>
+      <p style={{ fontSize: '0.85rem', color: 'var(--slate-500)', margin: '0 0 1rem' }}>{t('overdue3.hint')}</p>
+      <div className="card">
+        {!rows ? (
+          <div className="card-body">{t('ui.loading')}</div>
+        ) : rows.length === 0 ? (
+          <div className="card-body" style={{ color: 'var(--slate-400)' }}>{t('overdue3.empty')}</div>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t('ui.name')}</th>
+                  <th>{t('ui.group')}</th>
+                  <th>{t('overdue3.months')}</th>
+                  <th>{t('students.lessons')}</th>
+                  <th>{t('overdue3.lastPayment')}</th>
+                  <th>{t('overdue3.owed')}</th>
+                  <th>{t('ui.reason')}</th>
+                  <th>{t('students.actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(s => (
+                  <tr key={s.id}>
+                    <td>
+                      <button type="button" onClick={() => onHistory(s)} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left', font: 'inherit', color: 'var(--primary)' }}>
+                        <strong>{s.name} {s.surname}</strong>
+                      </button>
+                      <br /><span style={{ fontSize: '0.75rem', color: 'var(--slate-400)' }}>{s.whatsapp_number || s.parent_whatsapp}</span>
+                    </td>
+                    <td>{s.group_name || '—'}</td>
+                    <td><span className="badge red">{s.unpaid_months}</span></td>
+                    <td>{s.lessons_since_payment}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{s.last_payment_at ? formatDate(s.last_payment_at) : t('overdue3.never')}</td>
+                    <td style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{s.monthly_fee ? `${s.unpaid_months * s.monthly_fee} AZN` : '—'}</td>
+                    <td style={{ fontSize: '0.82rem' }}>{s.payment_excuse_reason || '—'}</td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        <button className="btn btn-sm btn-green" onClick={() => onPay(s)}><FiDollarSign /> {t('overdue3.pay')}</button>
+                        <button className="btn btn-sm btn-outline" onClick={() => onReason(s)}>
+                          {s.payment_excuse_reason ? t('students.editReason') : t('students.addReason')}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

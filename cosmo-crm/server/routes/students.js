@@ -43,6 +43,24 @@ r.get('/former', (req, res) => {
   res.json(rows);
 });
 
+// Current students who owe at least LONG_OVERDUE_MONTHS whole months in a row.
+// A "month" is one payment cycle: a payment clears exactly one cycle and the
+// rest rolls over, so whole unpaid cycles are always consecutive.
+// Registered before '/:id' for the same reason as '/former'.
+const LONG_OVERDUE_MONTHS = 3;
+r.get('/long-overdue', (req, res) => {
+  const cycle = parseInt(db.getSetting('payment_cycle_lessons'), 10) || 8;
+  const rows = db.prepare(`
+    SELECT s.*, g.name AS group_name,
+           CAST(s.lessons_since_payment / ? AS INTEGER) AS unpaid_months,
+           (SELECT MAX(confirmed_at) FROM payments p WHERE p.student_id = s.id) AS last_payment_at
+    FROM students s
+    LEFT JOIN groups g ON g.id = s.group_id
+    WHERE s.active = 1 AND s.lessons_since_payment >= ?
+    ORDER BY s.lessons_since_payment DESC, s.name, s.surname`).all(cycle, cycle * LONG_OVERDUE_MONTHS);
+  res.json(rows);
+});
+
 r.get('/:id', (req, res) => {
   const row = db.prepare(`SELECT s.*, g.name as group_name, c.name as coach_name
     FROM students s

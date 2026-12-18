@@ -232,6 +232,11 @@ const EN = {
   'content.deleteConfirm': 'Delete',
 
   'students.title': 'Students',
+  'overdue3.tab': 'Unpaid 3+ months',
+  'overdue3.hint': 'Students who have not paid for 3 or more months in a row. One month is one payment cycle; each confirmed payment clears one month.',
+  'overdue3.empty': 'No student is 3 months behind on payment.',
+  'overdue3.months': 'Unpaid months', 'overdue3.lastPayment': 'Last payment',
+  'overdue3.never': 'never', 'overdue3.owed': 'Owed', 'overdue3.pay': 'Confirm payment',
   'former.tabActive': 'Current students', 'former.tabFormer': 'Former students',
   'former.search': 'Search by name or phone', 'former.count': 'former students',
   'former.empty': 'No former students yet.', 'former.noMatch': 'No one matches that search.',
@@ -608,6 +613,11 @@ const RU = {
   'content.deleteConfirm': 'Удалить',
 
   'students.title': 'Ученики',
+  'overdue3.tab': 'Не платят 3+ месяца',
+  'overdue3.hint': 'Ученики, не оплатившие 3 и более месяцев подряд. Один месяц — это один цикл оплаты; каждая подтверждённая оплата закрывает один месяц.',
+  'overdue3.empty': 'Нет учеников с задолженностью за 3 месяца.',
+  'overdue3.months': 'Неоплаченных месяцев', 'overdue3.lastPayment': 'Последняя оплата',
+  'overdue3.never': 'не было', 'overdue3.owed': 'Долг', 'overdue3.pay': 'Подтвердить оплату',
   'former.tabActive': 'Текущие ученики', 'former.tabFormer': 'Бывшие ученики',
   'former.search': 'Поиск по имени или телефону', 'former.count': 'бывших учеников',
   'former.empty': 'Бывших учеников пока нет.', 'former.noMatch': 'По этому запросу никого нет.',
