@@ -43,23 +43,9 @@ r.get('/former', (req, res) => {
   res.json(rows);
 });
 
-// Current students who owe at least LONG_OVERDUE_MONTHS whole months in a row.
-// A "month" is one payment cycle: a payment clears exactly one cycle and the
-// rest rolls over, so whole unpaid cycles are always consecutive.
+// Current students who paid 3+ lessons late for 3+ months in a row.
 // Registered before '/:id' for the same reason as '/former'.
-const LONG_OVERDUE_MONTHS = 3;
-r.get('/long-overdue', (req, res) => {
-  const cycle = parseInt(db.getSetting('payment_cycle_lessons'), 10) || 8;
-  const rows = db.prepare(`
-    SELECT s.*, g.name AS group_name,
-           CAST(s.lessons_since_payment / ? AS INTEGER) AS unpaid_months,
-           (SELECT MAX(confirmed_at) FROM payments p WHERE p.student_id = s.id) AS last_payment_at
-    FROM students s
-    LEFT JOIN groups g ON g.id = s.group_id
-    WHERE s.active = 1 AND s.lessons_since_payment >= ?
-    ORDER BY s.lessons_since_payment DESC, s.name, s.surname`).all(cycle, cycle * LONG_OVERDUE_MONTHS);
-  res.json(rows);
-});
+r.get('/repeat-late', (req, res) => res.json(db.repeatLatePayers()));
 
 r.get('/:id', (req, res) => {
   const row = db.prepare(`SELECT s.*, g.name as group_name, c.name as coach_name
@@ -270,33 +256,8 @@ r.post('/:id/payment-reason', (req, res) => {
 
 // Confirm payment
 r.post('/:id/pay', (req, res) => {
-  const { amount, notes } = req.body;
-  const studentId = req.params.id;
-  const student = db.prepare('SELECT lessons_since_payment FROM students WHERE id = ?').get(studentId);
-  if (!student) return res.status(404).json({ error: 'Not found' });
-
-  const cycle = parseInt(db.prepare("SELECT value FROM settings WHERE key = 'payment_cycle_lessons'").get()?.value || '8', 10);
-  const total = student.lessons_since_payment;
-  const lessonsCovered = Math.min(total, cycle);
-  // A payment covers exactly one cycle. Anything beyond that (a late
-  // payment, or lessons already attended into the new month) rolls into
-  // the next cycle as a manual adjustment rather than being wiped for
-  // free — this works whether the extra lessons came from real attendance
-  // rows or from the manual +/- adjustment, since it's computed from the
-  // total either way instead of trying to locate a specific lesson row.
-  const remainder = Math.max(0, total - cycle);
-  const confirmedAt = new Date().toISOString();
-
-  db.transaction(() => {
-    db.prepare(`INSERT INTO payments (student_id, amount, lessons_covered, confirmed_at, notes) VALUES (?, ?, ?, ?, ?)`)
-      .run(studentId, amount || 0, lessonsCovered, confirmedAt, notes || '');
-    db.prepare(`UPDATE students SET lessons_adjustment = ?, payment_status = 'paid', payment_excuse_reason = NULL, overdue_warned_at_lessons = NULL, updated_at = datetime('now') WHERE id = ?`)
-      .run(remainder, studentId);
-    db.recomputeLessonsSincePayment(studentId);
-  })();
-  // Clear pending reminders
-  db.prepare('DELETE FROM payment_reminders WHERE student_id = ?').run(studentId);
-
+  const total = db.confirmPayment(req.params.id, req.body.amount, req.body.notes);
+  if (total === null) return res.status(404).json({ error: 'Not found' });
   res.json({ ok: true });
 });
 

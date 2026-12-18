@@ -651,7 +651,86 @@ function withinServiceWindow(waId) {
   return seen.hours < 24;
 }
 
+// --- Payment lateness ---
+// payments.lessons_late: how many lessons past the cycle the student already
+// was when this payment was confirmed (0 = on time). NULL for the payment taken
+// at enrolment, which is not a monthly payment anyone could be late with.
+if (!columnExists('payments', 'lessons_late')) {
+  db.exec('ALTER TABLE payments ADD COLUMN lessons_late INTEGER');
+  backfillLessonsLate();
+}
+
+// Rebuild lateness for payments made before it was recorded, by replaying each
+// student's lessons and payments in order. created_at is the moment of the
+// click; confirmed_at was back-dated by an earlier version. Manual +/- changes
+// have no history, so lateness that came only from those cannot be recovered.
+function backfillLessonsLate() {
+  const cycle = parseInt(getSetting('payment_cycle_lessons'), 10) || 8;
+  const countLessons = db.prepare(`SELECT COUNT(*) AS c FROM lessons
+    WHERE student_id = ? AND counts_toward_payment = 1
+      AND (? IS NULL OR datetime(occurred_at) > datetime(?)) AND datetime(occurred_at) <= datetime(?)`);
+  const setLate = db.prepare('UPDATE payments SET lessons_late = ? WHERE id = ?');
+  db.transaction(() => {
+    let studentId = null, carry = 0, prev = null;
+    for (const p of db.prepare('SELECT * FROM payments ORDER BY student_id, datetime(created_at), id').all()) {
+      if (p.student_id !== studentId) { studentId = p.student_id; carry = 0; prev = null; }
+      const at = p.created_at || p.confirmed_at;
+      const total = carry + countLessons.get(studentId, prev, prev, at).c;
+      prev = at;
+      carry = 0;
+      if (p.notes === 'Initial payment on enrollment') continue;
+      // Fewer lessons covered than a full cycle means it was paid early.
+      if (p.lessons_covered == null || p.lessons_covered >= cycle) carry = Math.max(0, total - cycle);
+      setLate.run(carry, p.id);
+    }
+  })();
+}
+
+// Confirm one month's payment. A payment covers exactly one cycle; anything
+// beyond it rolls into the next as an adjustment, whether it came from real
+// attendance or a manual +/-. Shared by the CRM and the WhatsApp bot.
+function confirmPayment(studentId, amount, notes) {
+  const student = db.prepare('SELECT lessons_since_payment FROM students WHERE id = ?').get(studentId);
+  if (!student) return null;
+  const cycle = parseInt(getSetting('payment_cycle_lessons'), 10) || 8;
+  const total = student.lessons_since_payment;
+  const remainder = Math.max(0, total - cycle);
+  return db.transaction(() => {
+    db.prepare(`INSERT INTO payments (student_id, amount, lessons_covered, lessons_late, confirmed_at, notes) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(studentId, amount || 0, Math.min(total, cycle), remainder, new Date().toISOString(), notes || '');
+    db.prepare(`UPDATE students SET lessons_adjustment = ?, payment_status = 'paid', payment_excuse_reason = NULL, overdue_warned_at_lessons = NULL, updated_at = datetime('now') WHERE id = ?`)
+      .run(remainder, studentId);
+    db.prepare('DELETE FROM payment_reminders WHERE student_id = ?').run(studentId);
+    return recomputeLessonsSincePayment(studentId);
+  })();
+}
+
+// Current students who were at least `minLate` lessons late for `minMonths`
+// months in a row, up to now. Months still unpaid count as soon as they are
+// that late; one month paid in time ends the run.
+function repeatLatePayers(minLate = 3, minMonths = 3) {
+  const cycle = parseInt(getSetting('payment_cycle_lessons'), 10) || 8;
+  const paymentsOf = db.prepare(`SELECT amount, lessons_late, confirmed_at, created_at FROM payments
+    WHERE student_id = ? AND lessons_late IS NOT NULL ORDER BY datetime(created_at) DESC, id DESC`);
+  const out = [];
+  for (const s of db.prepare(`SELECT s.*, g.name AS group_name FROM students s
+      LEFT JOIN groups g ON g.id = s.group_id WHERE s.active = 1`).all()) {
+    const months = []; // newest first
+    for (let late = s.lessons_since_payment - cycle; late >= minLate; late -= cycle) {
+      months.unshift({ paid_at: null, late });
+    }
+    for (const p of paymentsOf.all(s.id)) {
+      if (p.lessons_late < minLate) break;
+      months.push({ paid_at: p.created_at || p.confirmed_at, late: p.lessons_late });
+    }
+    if (months.length >= minMonths) out.push({ ...s, late_months: months });
+  }
+  return out.sort((a, b) => b.late_months.length - a.late_months.length || a.name.localeCompare(b.name));
+}
+
 module.exports = db;
+module.exports.confirmPayment = confirmPayment;
+module.exports.repeatLatePayers = repeatLatePayers;
 module.exports.withinServiceWindow = withinServiceWindow;
 module.exports.getSetting = getSetting;
 module.exports.setSetting = setSetting;

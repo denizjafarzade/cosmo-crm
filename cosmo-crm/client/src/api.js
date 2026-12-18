@@ -63,7 +63,7 @@ const api = {
   setPaymentReason: (id, reason) => request(`/students/${id}/payment-reason`, { method: 'POST', body: { reason } }),
   adjustLessons: (id, delta) => request(`/students/${id}/adjust-lessons`, { method: 'POST', body: { delta } }),
   studentHistory: (id) => request(`/students/${id}/history`),
-  longOverdueStudents: () => request('/students/long-overdue'),
+  repeatLateStudents: () => request('/students/repeat-late'),
   formerStudents: (q = '') => request(`/students/former${q ? `?q=${encodeURIComponent(q)}` : ''}`),
   reactivateStudent: (id) => request(`/students/${id}/reactivate`, { method: 'POST' }),
   refreshRatings: (id) => request(`/students/${id}/refresh-ratings`, { method: 'POST' }),

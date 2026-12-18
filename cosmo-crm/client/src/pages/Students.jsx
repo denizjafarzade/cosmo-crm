@@ -4,7 +4,7 @@ import { t } from '../i18n';
 import api from '../api';
 import AttendanceCalendar from './AttendanceCalendar';
 import FormerStudents from './FormerStudents';
-import LongOverdueStudents from './LongOverdueStudents';
+import RepeatLateStudents from './RepeatLateStudents';
 
 // Level keys stored in the database. 'beginner', 'intermediate', 'advanced' are the
 // original values kept as-is for backward compatibility with existing student records.
@@ -47,8 +47,8 @@ export default function Students() {
   const [removeFor, setRemoveFor] = useState(null);
   const [refreshingId, setRefreshingId] = useState(null);
   const [adjustingId, setAdjustingId] = useState(null);
-  const [view, setView] = useState('active'); // 'active' | 'overdue' | 'former'
-  const [longOverdue, setLongOverdue] = useState(null);
+  const [view, setView] = useState('active'); // 'active' | 'late' | 'former'
+  const [repeatLate, setRepeatLate] = useState(null);
   const [suspendFor, setSuspendFor] = useState(null);
   const [suspendLessons, setSuspendLessons] = useState(4);
   const [suspendIndefinite, setSuspendIndefinite] = useState(false);
@@ -80,7 +80,7 @@ export default function Students() {
     if (filters.group_id) params.group_id = filters.group_id;
     if (filters.payment_status) params.payment_status = filters.payment_status;
     api.getStudents(params).then(setStudents);
-    api.longOverdueStudents().then(setLongOverdue).catch(() => setLongOverdue([]));
+    api.repeatLateStudents().then(setRepeatLate).catch(() => setRepeatLate([]));
   }, [filters]);
 
   useEffect(() => { load(); api.getGroups().then(setGroups); api.getCoaches().then(setCoaches); }, [load]);
@@ -208,11 +208,11 @@ export default function Students() {
 
   const viewToggle = (
     <div style={{ display: 'flex', gap: 6, marginBottom: '1rem', flexWrap: 'wrap' }}>
-      {[['active', t('former.tabActive')], ['overdue', t('overdue3.tab')], ['former', t('former.tabFormer')]].map(([id, label]) => (
+      {[['active', t('former.tabActive')], ['late', t('late3.tab')], ['former', t('former.tabFormer')]].map(([id, label]) => (
         <button key={id} type="button" onClick={() => setView(id)}
           className={view === id ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}>
           {label}
-          {id === 'overdue' && longOverdue?.length > 0 && <span className="badge red" style={{ marginLeft: 6 }}>{longOverdue.length}</span>}
+          {id === 'late' && repeatLate?.length > 0 && <span className="badge red" style={{ marginLeft: 6 }}>{repeatLate.length}</span>}
         </button>
       ))}
     </div>
@@ -238,8 +238,8 @@ export default function Students() {
       </div>
       <div className="page-body">
         {viewToggle}
-        {view === 'overdue' ? (
-          <LongOverdueStudents rows={longOverdue} onPay={openPay} onReason={openReason} onHistory={openHistory} />
+        {view === 'late' ? (
+          <RepeatLateStudents rows={repeatLate} onPay={openPay} onReason={openReason} onHistory={openHistory} />
         ) : (<>
         <div className="filters-bar">
           <select className="form-input" value={filters.level} onChange={e => setFilters(f => ({ ...f, level: e.target.value }))}>

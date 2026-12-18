@@ -717,13 +717,10 @@ async function handleMessage({ waId, profileName, text, interactiveId, messageId
         const amount = parseFloat(String(text).replace(',', '.'));
         if (!Number.isFinite(amount) || amount <= 0) return wa.sendText(waId, 'Məbləği rəqəmlə yazın (məs: *150*):');
         const sid = state.data.studentId;
-        db.prepare(`INSERT INTO payments (student_id, amount, lessons_covered, confirmed_at, notes)
-          VALUES (?, ?, ?, datetime('now'), 'WhatsApp bot')`).run(sid, amount, cycle());
-        db.prepare("UPDATE students SET lessons_adjustment = 0, payment_status = 'paid', updated_at = datetime('now') WHERE id = ?").run(sid);
-        const total = db.recomputeLessonsSincePayment(sid);
+        const total = db.confirmPayment(sid, amount, 'WhatsApp bot');
         clearState(waId);
         const s = db.prepare('SELECT * FROM students WHERE id = ?').get(sid);
-        return wa.sendText(waId, `✅ Ödəniş qeydə alındı: *${fullName(s)}* — ${amount} AZN\nSayğac sıfırlandı (${total}).`);
+        return wa.sendText(waId, `✅ Ödəniş qeydə alındı: *${fullName(s)}* — ${amount} AZN\n${total ? `Növbəti aya keçən dərs: ${total}` : 'Sayğac sıfırlandı (0).'}`);
       }
       if (admin && state.flow === 'adjust') {
         const delta = parseInt(String(text).trim(), 10);
