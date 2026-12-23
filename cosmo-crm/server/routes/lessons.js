@@ -11,15 +11,17 @@ r.get('/', (req, res) => {
   const params = [];
   if (group_id) { sql += ' AND l.group_id = ?'; params.push(group_id); }
   if (student_id) { sql += ' AND l.student_id = ?'; params.push(student_id); }
-  sql += ' ORDER BY l.occurred_at DESC';
+  sql += ' ORDER BY datetime(l.occurred_at) DESC, l.id DESC';
   if (limit) { sql += ' LIMIT ?'; params.push(parseInt(limit)); }
   res.json(db.prepare(sql).all(...params));
 });
 
 r.get('/stats', (req, res) => {
-  const totalLessons = db.prepare('SELECT COUNT(DISTINCT lesson_number || group_id) as cnt FROM lessons').get();
-  const thisWeek = db.prepare(`SELECT COUNT(DISTINCT lesson_number || group_id) as cnt FROM lessons WHERE occurred_at >= datetime('now', '-7 days')`).get();
-  const excusedThisWeek = db.prepare(`SELECT COUNT(*) as cnt FROM lessons WHERE is_excused = 1 AND occurred_at >= datetime('now', '-7 days')`).get();
+  // The separator matters: without it lesson 1 of group 12 and lesson 11 of
+  // group 2 were both "112" and counted once.
+  const totalLessons = db.prepare("SELECT COUNT(DISTINCT group_id || '-' || lesson_number) as cnt FROM lessons").get();
+  const thisWeek = db.prepare(`SELECT COUNT(DISTINCT group_id || '-' || lesson_number) as cnt FROM lessons WHERE datetime(occurred_at) >= datetime('now', '-7 days')`).get();
+  const excusedThisWeek = db.prepare(`SELECT COUNT(*) as cnt FROM lessons WHERE absent = 1 AND is_excused = 1 AND datetime(occurred_at) >= datetime('now', '-7 days')`).get();
   res.json({
     total: totalLessons.cnt,
     this_week: thisWeek.cnt,

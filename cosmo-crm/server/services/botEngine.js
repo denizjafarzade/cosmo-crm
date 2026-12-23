@@ -204,18 +204,22 @@ function doEnroll(regId, groupId) {
   const parts = String(reg.name || '').trim().split(/\s+/);
   const name = parts[0] || reg.name;
   const surname = (reg.surname && reg.surname.trim()) || parts.slice(1).join(' ');
+  // The price quoted on the form is the fee; staff can change it in the CRM.
+  const fee = reg.quoted_price != null && Number(reg.quoted_price) > 0 ? Number(reg.quoted_price) : null;
 
   const run = db.transaction(() => {
     const ins = db.prepare(`INSERT INTO students
       (name, surname, whatsapp_number, level, fide_rating, group_id, birth_date, sector,
        chess_platform, chess_username, blitz_rating, rapid_rating, blitz_games, rapid_games,
-       ratings_updated_at, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+       ratings_updated_at, notes, monthly_fee)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(name, surname, reg.phone || null, level, reg.fide_rating ?? null, groupId,
         reg.birth_date || null, reg.sector || null, reg.chess_platform || null,
         reg.chess_username || null, reg.blitz_rating ?? null, reg.rapid_rating ?? null,
         reg.blitz_games ?? null, reg.rapid_games ?? null, reg.ratings_updated_at || null,
-        reg.notes || '');
+        reg.notes || '', fee);
+    // Same as enrolling from the CRM: the first month is paid up front.
+    db.recordInitialPayment(ins.lastInsertRowid, fee);
     db.prepare("UPDATE registrations SET status = 'enrolled', updated_at = datetime('now') WHERE id = ?")
       .run(regId);
     // Link the applicant's WhatsApp number to the new student so their later

@@ -5,6 +5,8 @@ import api from '../api';
 import AttendanceCalendar from './AttendanceCalendar';
 import FormerStudents from './FormerStudents';
 import RepeatLateStudents from './RepeatLateStudents';
+import RecentStudents from './RecentStudents';
+import AbsenceModal from '../components/AbsenceModal';
 
 // Level keys stored in the database. 'beginner', 'intermediate', 'advanced' are the
 // original values kept as-is for backward compatibility with existing student records.
@@ -17,7 +19,8 @@ const CHESS_CATEGORIES = ['iii', 'ii', 'i', 'candidate', 'master', 'im', 'gm'];
 const categoryLabel = (cat) => t(`cat.${cat}`) || cat;
 const EMPTY = { name: '', surname: '', whatsapp_number: '', parent_whatsapp: '', level: 'beginner', fide_rating: '', coach_id: '', group_id: '', notes: '', birth_date: '', sector: '', chess_platform: '', chess_username: '', monthly_fee: '', chess_category: '' };
 const SECTORS = () => ({ az: t('sec.az'), ru: t('sec.ru'), en: t('sec.en'), tr: t('sec.tr') });
-const PAYMENT_CYCLE = 8;
+// Lessons per payment cycle; replaced by the value in Settings once loaded.
+let PAYMENT_CYCLE = 8;
 
 // How far past the payment cycle a student is, and how severe that is.
 //  - overdue > 4 with no recorded reason -> red (offer to remove from the list)
@@ -47,7 +50,8 @@ export default function Students() {
   const [removeFor, setRemoveFor] = useState(null);
   const [refreshingId, setRefreshingId] = useState(null);
   const [adjustingId, setAdjustingId] = useState(null);
-  const [view, setView] = useState('active'); // 'active' | 'late' | 'former'
+  const [view, setView] = useState('active'); // 'active' | 'recent' | 'late' | 'former'
+  const [absenceFor, setAbsenceFor] = useState(null);
   const [repeatLate, setRepeatLate] = useState(null);
   const [suspendFor, setSuspendFor] = useState(null);
   const [suspendLessons, setSuspendLessons] = useState(4);
@@ -84,6 +88,12 @@ export default function Students() {
   }, [filters]);
 
   useEffect(() => { load(); api.getGroups().then(setGroups); api.getCoaches().then(setCoaches); }, [load]);
+  useEffect(() => {
+    api.getSettings().then(st => {
+      const n = parseInt(st && st.payment_cycle_lessons, 10);
+      if (n > 0 && n !== PAYMENT_CYCLE) { PAYMENT_CYCLE = n; setStudents(list => [...list]); }
+    }).catch(() => {});
+  }, []);
 
   const openAdd = () => { setForm(EMPTY); setEditId(null); setModal('add'); };
   const openEdit = (s) => { setForm({ name: s.name, surname: s.surname, whatsapp_number: s.whatsapp_number || '', parent_whatsapp: s.parent_whatsapp || '', level: s.level, fide_rating: s.fide_rating ?? '', coach_id: s.coach_id || '', group_id: s.group_id || '', notes: s.notes || '', birth_date: s.birth_date || '', sector: s.sector || '', chess_platform: s.chess_platform || '', chess_username: s.chess_username || '', monthly_fee: s.monthly_fee ?? '', chess_category: s.chess_category || '' }); setEditId(s.id); setModal('edit'); };
@@ -105,8 +115,10 @@ export default function Students() {
       fide_rating: form.fide_rating === '' ? null : Number(form.fide_rating),
       monthly_fee: form.monthly_fee === '' ? null : Number(form.monthly_fee),
     };
-    if (editId) await api.updateStudent(editId, data);
-    else await api.createStudent(data);
+    try {
+      if (editId) await api.updateStudent(editId, data);
+      else await api.createStudent(data);
+    } catch (err) { alert(err.message); return; }
     setModal(null);
     load();
   };
@@ -208,7 +220,7 @@ export default function Students() {
 
   const viewToggle = (
     <div style={{ display: 'flex', gap: 6, marginBottom: '1rem', flexWrap: 'wrap' }}>
-      {[['active', t('former.tabActive')], ['late', t('late3.tab')], ['former', t('former.tabFormer')]].map(([id, label]) => (
+      {[['active', t('former.tabActive')], ['recent', t('recent.tab')], ['late', t('late3.tab')], ['former', t('former.tabFormer')]].map(([id, label]) => (
         <button key={id} type="button" onClick={() => setView(id)}
           className={view === id ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}>
           {label}
@@ -240,6 +252,8 @@ export default function Students() {
         {viewToggle}
         {view === 'late' ? (
           <RepeatLateStudents rows={repeatLate} onPay={openPay} onReason={openReason} onHistory={openHistory} />
+        ) : view === 'recent' ? (
+          <RecentStudents onHistory={openHistory} onChanged={load} />
         ) : (<>
         <div className="filters-bar">
           <select className="form-input" value={filters.level} onChange={e => setFilters(f => ({ ...f, level: e.target.value }))}>
@@ -355,6 +369,7 @@ export default function Students() {
                       </td>
                       <td>
                         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                          <button className="btn btn-sm btn-outline" onClick={() => setAbsenceFor(s)} title={t('abs.title')} style={{ color: 'var(--amber)' }}>{t('abs.button')}</button>
                           <button className="btn btn-sm btn-outline btn-icon" onClick={() => setCalendarStudent(s)} title="Attendance calendar"><FiCalendar /></button>
                           <button className="btn btn-sm btn-outline btn-icon" onClick={() => openEdit(s)} title="Edit"><FiEdit2 /></button>
                           {s.chess_username && (
@@ -402,8 +417,8 @@ export default function Students() {
                   <div className="form-group"><label>{t('ui.group')}</label><select className="form-input" value={form.group_id} onChange={e => setForm(f => ({ ...f, group_id: e.target.value }))}><option value="">{t('ui.none')}</option>{groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></div>
                 </div>
                 <div className="form-group">
-                  <label>{t('students.monthlyFee')}</label>
-                  <input className="form-input" type="number" min="0" step="0.01" value={form.monthly_fee} onChange={e => setForm(f => ({ ...f, monthly_fee: e.target.value }))} placeholder="e.g. 150" />
+                  <label>{t('students.monthlyFee')}{!editId && ' *'}</label>
+                  <input className="form-input" type="number" min="0" step="0.01" required={!editId} value={form.monthly_fee} onChange={e => setForm(f => ({ ...f, monthly_fee: e.target.value }))} placeholder="e.g. 150" />
                   <span style={{ fontSize: '0.72rem', color: 'var(--slate-400)' }}>
                     {editId ? t('students.monthlyFeeHint') : t('students.monthlyFeeHintAdd')}
                   </span>
@@ -556,6 +571,10 @@ export default function Students() {
             </div>
           </div>
         </div>
+      )}
+
+      {absenceFor && (
+        <AbsenceModal student={absenceFor} onClose={() => setAbsenceFor(null)} onDone={() => { setAbsenceFor(null); load(); }} />
       )}
 
       {calendarStudent && (

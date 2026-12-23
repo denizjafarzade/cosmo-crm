@@ -64,6 +64,8 @@ const api = {
   adjustLessons: (id, delta) => request(`/students/${id}/adjust-lessons`, { method: 'POST', body: { delta } }),
   studentHistory: (id) => request(`/students/${id}/history`),
   repeatLateStudents: () => request('/students/repeat-late'),
+  recentStudents: (days = 90) => request(`/students/recent?days=${days}`),
+  recordInitialPayment: (id, amount) => request(`/students/${id}/initial-payment`, { method: 'POST', body: { amount } }),
   formerStudents: (q = '') => request(`/students/former${q ? `?q=${encodeURIComponent(q)}` : ''}`),
   reactivateStudent: (id) => request(`/students/${id}/reactivate`, { method: 'POST' }),
   refreshRatings: (id) => request(`/students/${id}/refresh-ratings`, { method: 'POST' }),
@@ -93,6 +95,15 @@ const api = {
   },
   getLessonStats: () => request('/lessons/stats'),
 
+  // Attendance
+  attendanceDay: (date) => request(`/attendance/day?date=${date}`),
+  attendanceMonth: (month) => request(`/attendance/month?month=${month}`),
+  attendanceMatrix: (groupId, month) => request(`/attendance/matrix?group_id=${groupId}&month=${month}`),
+  setSlotAttendance: (data) => request('/attendance/slot', { method: 'POST', body: data }),
+  studentAbsenceOptions: (id) => request(`/attendance/student/${id}`),
+  setStudentAbsence: (id, data) => request(`/attendance/student/${id}`, { method: 'POST', body: data }),
+  getFinance: () => request('/reports/finance'),
+
   // Homeworks — each group owns its own queue now, built on the group's own page.
   getGroupHomeworks: (groupId) => request(`/homeworks/group/${groupId}`),
   uploadGroupHomeworks: (groupId, formData) => upload(`/homeworks/group/${groupId}/upload`, formData),
@@ -107,6 +118,8 @@ const api = {
     return request(`/payments?${q}`);
   },
   getPaymentSummary: () => request('/payments/summary'),
+  getPaymentTotals: () => request('/payments/totals'),
+  deletePayment: (id) => request(`/payments/${id}`, { method: 'DELETE' }),
   getPaymentReminders: () => request('/payments/reminders'),
 
   // Settings

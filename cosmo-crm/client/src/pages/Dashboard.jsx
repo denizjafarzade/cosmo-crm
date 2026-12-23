@@ -7,6 +7,7 @@ import {
 } from 'react-icons/fi';
 import api from '../api';
 import { t, formatDate } from '../i18n';
+import FinancePanel, { LessonsCalendarCard } from '../components/FinancePanel';
 
 function timeAgo(iso) {
   if (!iso) return '';
@@ -29,18 +30,21 @@ function AttendanceModal({ schedule, onClose, onDone }) {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    api.getGroup(schedule.group_id).then(g => {
+    // Pre-fill from this slot's own record for today. The group's "current
+    // lesson" was the previous lesson when today's was not recorded yet, so
+    // it showed last time's absences.
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    Promise.all([api.getGroup(schedule.group_id), api.attendanceDay(today).catch(() => null)]).then(([g, day]) => {
       const list = g.students || [];
       setStudents(list);
-      // Pre-fill from today's already-recorded attendance (so re-opening shows it).
+      const slot = day && day.slots.find(sl => sl.group_id === schedule.group_id && sl.time === schedule.time);
+      const states = new Map((slot ? slot.students : []).map(s => [s.id, s.state]));
       const init = {};
-      for (const s of list) {
-        if (s.current_lesson_absent === 1) init[s.id] = s.current_lesson_excused === 1 ? 'excused' : 'unexcused';
-        else init[s.id] = 'present';
-      }
+      for (const s of list) init[s.id] = states.get(s.id) || 'present';
       setMarks(init);
     });
-  }, [schedule.group_id]);
+  }, [schedule.group_id, schedule.time]);
 
   const setMark = (id, val) => setMarks(m => ({ ...m, [id]: val }));
 
@@ -320,17 +324,9 @@ export default function Dashboard() {
             <div className="stat-value">{data.payment.due + data.payment.overdue}</div>
             <div className="stat-sub">{data.payment.due} {t('dash.due')} · {data.payment.overdue} {t('dash.overdue')}</div>
           </div>
-          <div className="stat-card primary">
-            <div className="stat-label"><FiDollarSign style={{ marginRight: 4 }} />{t('dash.revenueThisMonth')}</div>
-            <div className="stat-value">{data.revenue_this_month} AZN</div>
-            <div className="stat-sub">
-              {data.payments_this_month} {t('dash.paymentsCount')}
-              {data.revenue_last_month > 0 && (
-                <> · {data.revenue_this_month >= data.revenue_last_month ? '▲' : '▼'} {Math.abs(Math.round(((data.revenue_this_month - data.revenue_last_month) / data.revenue_last_month) * 100))}% {t('dash.vsLastMonth')}</>
-              )}
-            </div>
-          </div>
         </div>
+
+        <FinancePanel />
 
         {/* Two-column layout */}
         <div className="dash-grid">
@@ -440,6 +436,8 @@ export default function Dashboard() {
 
           {/* Right column */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+
+            <LessonsCalendarCard />
 
             {/* Payment breakdown */}
             <div className="card">

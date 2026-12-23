@@ -548,9 +548,16 @@ function setSetting(key, value) {
 // Deriving the counter instead of incrementing/decrementing it makes attendance
 // idempotent: re-confirming or editing the same lesson can never inflate the
 // count. datetime() is used on both sides because payments.confirmed_at is
-// 'YYYY-MM-DD HH:MM:SS' while lessons.occurred_at is an ISO string.
+// sometimes 'YYYY-MM-DD HH:MM:SS' and sometimes ISO, as is lessons.occurred_at.
+// The latest payment is found with datetime() too: MAX() on the raw text
+// would rank any ISO value above a same-day space-separated one.
+function lastPaymentAt(studentId) {
+  const row = db.prepare('SELECT confirmed_at FROM payments WHERE student_id = ? ORDER BY datetime(confirmed_at) DESC, id DESC LIMIT 1').get(studentId);
+  return row ? row.confirmed_at : null;
+}
+
 function recomputeLessonsSincePayment(studentId) {
-  const last = db.prepare('SELECT MAX(confirmed_at) AS t FROM payments WHERE student_id = ?').get(studentId);
+  const last = { t: lastPaymentAt(studentId) };
   const since = last && last.t ? last.t : null;
   const row = db.prepare(`
     SELECT COUNT(*) AS c FROM lessons
@@ -570,11 +577,55 @@ function recomputeLessonsSincePayment(studentId) {
 // lessons_since_payment = 0 and payment_status = 'paid', so there's nothing
 // to reset here; this just makes sure that collected payment shows up in
 // revenue stats instead of being invisible until their *second* payment.
-function recordInitialPayment(studentId, amount) {
-  if (!amount || amount <= 0) return;
+const INITIAL_PAYMENT_NOTE = 'Initial payment on enrollment';
+// `at` back-dates it to when the student joined, used when the first payment
+// is recorded later: it must not move the start of the counted lessons.
+function recordInitialPayment(studentId, amount, at) {
+  if (!amount || amount <= 0) return false;
   const cycle = parseInt(getSetting('payment_cycle_lessons') || '8', 10);
   db.prepare(`INSERT INTO payments (student_id, amount, lessons_covered, confirmed_at, notes)
-    VALUES (?, ?, ?, datetime('now'), 'Initial payment on enrollment')`).run(studentId, amount, cycle);
+    VALUES (?, ?, ?, ?, ?)`).run(studentId, amount, cycle, at || new Date().toISOString(), INITIAL_PAYMENT_NOTE);
+  return true;
+}
+
+// Delete a payment entered by mistake (a double click, the wrong student).
+// Income totals are sums over this table, so they drop with it. When it was
+// the student's latest payment, their lesson count goes back to what it was
+// before it: the lessons it closed off count again, plus anything recorded
+// since. Payments made before lateness was stored only restore approximately.
+function deletePayment(paymentId) {
+  const p = db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+  if (!p) return null;
+  return db.transaction(() => {
+    const wasLatest = db.prepare('SELECT id FROM payments WHERE student_id = ? ORDER BY datetime(confirmed_at) DESC, id DESC LIMIT 1').get(p.student_id);
+    db.prepare('DELETE FROM payments WHERE id = ?').run(paymentId);
+    const s = db.prepare('SELECT COALESCE(lessons_adjustment, 0) AS adj FROM students WHERE id = ?').get(p.student_id);
+    if (s && wasLatest && wasLatest.id === p.id && p.lessons_late != null) {
+      const prev = lastPaymentAt(p.student_id);
+      // The count at the moment of payment was covered + late; what came from
+      // lesson rows then is recounted by recompute, the rest was adjustment.
+      const fromLessons = db.prepare(`SELECT COUNT(*) AS c FROM lessons
+        WHERE student_id = ? AND counts_toward_payment = 1
+          AND (? IS NULL OR datetime(occurred_at) > datetime(?)) AND datetime(occurred_at) <= datetime(?)`)
+        .get(p.student_id, prev, prev, p.confirmed_at).c;
+      const adjBefore = (p.lessons_covered || 0) + p.lessons_late - fromLessons;
+      db.prepare("UPDATE students SET lessons_adjustment = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(s.adj - p.lessons_late + adjBefore, p.student_id);
+    }
+    const total = recomputeLessonsSincePayment(p.student_id);
+    syncPaymentStatus(p.student_id);
+    return { student_id: p.student_id, amount: p.amount || 0, lessons_since_payment: total };
+  })();
+}
+
+// paid while under one cycle, due from then on (overdue is kept: it records
+// that reminders already ran out).
+function syncPaymentStatus(studentId) {
+  const cycle = parseInt(getSetting('payment_cycle_lessons'), 10) || 8;
+  db.prepare(`UPDATE students SET payment_status = CASE
+      WHEN lessons_since_payment < ? THEN 'paid'
+      WHEN payment_status = 'overdue' THEN 'overdue' ELSE 'due' END
+    WHERE id = ?`).run(cycle, studentId);
 }
 
 // --- WhatsApp Cloud API (official bot) ---
@@ -678,7 +729,7 @@ function backfillLessonsLate() {
       const total = carry + countLessons.get(studentId, prev, prev, at).c;
       prev = at;
       carry = 0;
-      if (p.notes === 'Initial payment on enrollment') continue;
+      if (p.notes === INITIAL_PAYMENT_NOTE) continue;
       // Fewer lessons covered than a full cycle means it was paid early.
       if (p.lessons_covered == null || p.lessons_covered >= cycle) carry = Math.max(0, total - cycle);
       setLate.run(carry, p.id);
@@ -701,7 +752,10 @@ function confirmPayment(studentId, amount, notes) {
     db.prepare(`UPDATE students SET lessons_adjustment = ?, payment_status = 'paid', payment_excuse_reason = NULL, overdue_warned_at_lessons = NULL, updated_at = datetime('now') WHERE id = ?`)
       .run(remainder, studentId);
     db.prepare('DELETE FROM payment_reminders WHERE student_id = ?').run(studentId);
-    return recomputeLessonsSincePayment(studentId);
+    const left = recomputeLessonsSincePayment(studentId);
+    // Paying one month of several still leaves the student due.
+    syncPaymentStatus(studentId);
+    return left;
   })();
 }
 
@@ -728,7 +782,34 @@ function repeatLatePayers(minLate = 3, minMonths = 3) {
   return out.sort((a, b) => b.late_months.length - a.late_months.length || a.name.localeCompare(b.name));
 }
 
+// Absences entered ahead of time for a lesson that has not happened yet.
+// Applied when that lesson is recorded (automatically or by the teacher).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS planned_absences (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    slot_time TEXT NOT NULL,
+    excused INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(student_id, group_id, date, slot_time)
+  );
+`);
+
+// student_id -> excused (true/false) for one group's slot on a local date.
+function plannedAbsences(groupId, date, slotTime) {
+  const rows = db.prepare('SELECT student_id, excused FROM planned_absences WHERE group_id = ? AND date = ? AND slot_time = ?')
+    .all(groupId, date, slotTime || '');
+  return new Map(rows.map(r => [r.student_id, !!r.excused]));
+}
+
 module.exports = db;
+module.exports.lastPaymentAt = lastPaymentAt;
+module.exports.deletePayment = deletePayment;
+module.exports.syncPaymentStatus = syncPaymentStatus;
+module.exports.plannedAbsences = plannedAbsences;
+module.exports.INITIAL_PAYMENT_NOTE = INITIAL_PAYMENT_NOTE;
 module.exports.confirmPayment = confirmPayment;
 module.exports.repeatLatePayers = repeatLatePayers;
 module.exports.withinServiceWindow = withinServiceWindow;

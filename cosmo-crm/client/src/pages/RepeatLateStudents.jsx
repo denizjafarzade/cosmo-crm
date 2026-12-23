@@ -18,6 +18,7 @@ export default function RepeatLateStudents({ rows, onPay, onReason, onHistory })
             <table>
               <thead>
                 <tr>
+                  <th>#</th>
                   <th>{t('ui.name')}</th>
                   <th>{t('ui.group')}</th>
                   <th>{t('late3.months')}</th>
@@ -27,8 +28,9 @@ export default function RepeatLateStudents({ rows, onPay, onReason, onHistory })
                 </tr>
               </thead>
               <tbody>
-                {rows.map(s => (
+                {rows.map((s, i) => (
                   <tr key={s.id}>
+                    <td style={{ color: 'var(--slate-400)' }}>{i + 1}</td>
                     <td>
                       <button type="button" onClick={() => onHistory(s)} style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left', font: 'inherit', color: 'var(--primary)' }}>
                         <strong>{s.name} {s.surname}</strong>

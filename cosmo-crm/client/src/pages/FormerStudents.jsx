@@ -169,6 +169,7 @@ export default function FormerStudents({ onReactivated }) {
             <table>
               <thead>
                 <tr>
+                  <th>#</th>
                   <th>{t('ui.name')}</th>
                   <th>{t('former.lastGroup')}</th>
                   <th>{t('former.period')}</th>
@@ -178,8 +179,9 @@ export default function FormerStudents({ onReactivated }) {
                 </tr>
               </thead>
               <tbody>
-                {rows.map(s => (
+                {rows.map((s, i) => (
                   <tr key={s.id} onClick={() => setOpenId(s.id)} style={{ cursor: 'pointer' }}>
+                    <td style={{ color: 'var(--slate-400)' }}>{i + 1}</td>
                     <td>
                       <div style={{ fontWeight: 600 }}>{s.name} {s.surname || ''}</div>
                       <div style={{ fontSize: '0.74rem', color: 'var(--slate-400)' }}>{s.whatsapp_number || s.parent_whatsapp || ''}</div>

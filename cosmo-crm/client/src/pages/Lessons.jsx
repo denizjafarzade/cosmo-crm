@@ -51,8 +51,10 @@ export default function Lessons() {
                     <td>{l.student_name}</td>
                     <td>#{l.lesson_number}</td>
                     <td>
-                      {l.is_excused ? <span className="badge amber">{t('ui.excused')}</span> : <span className="badge green">{t('ui.attended')}</span>}
-                      {!l.counts_toward_payment && <span className="badge slate" style={{ marginLeft: 4 }}>{t('ui.skipped')}</span>}
+                      {/* An unexcused absence used to show as "attended". */}
+                      {!l.absent ? <span className="badge green">{t('ui.attended')}</span>
+                        : l.is_excused ? <span className="badge amber">{t('ui.excused')}</span>
+                        : <span className="badge red">{t('ui.unexcused')}</span>}
                     </td>
                   </tr>
                 ))}

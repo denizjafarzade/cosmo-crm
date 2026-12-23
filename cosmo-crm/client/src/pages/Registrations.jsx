@@ -112,6 +112,7 @@ export default function Registrations() {
       const payload = enroll.mode === 'existing'
         ? { group_id: enroll.group_id, monthly_fee: enroll.monthly_fee }
         : { new_group: enroll.newGroup, monthly_fee: enroll.monthly_fee };
+      if (enroll.monthly_fee === '' || enroll.monthly_fee == null) throw new Error(t('reg.feeRequired'));
       if (enroll.mode === 'existing' && !enroll.group_id) throw new Error(t('reg.pickGroup'));
       if (enroll.mode === 'new' && !enroll.newGroup.name.trim()) throw new Error(t('reg.groupNameRequired'));
       await api.enrollRegistration(enroll.reg.id, payload);
@@ -233,8 +234,8 @@ export default function Registrations() {
               </div>
 
               <div className="form-group">
-                <label className="form-label">{t('students.monthlyFee')}</label>
-                <input className="form-input" type="number" min="0" step="0.01" value={enroll.monthly_fee}
+                <label className="form-label">{t('students.monthlyFee')} *</label>
+                <input className="form-input" type="number" min="0" step="0.01" required value={enroll.monthly_fee}
                   onChange={e => setEnroll(en => ({ ...en, monthly_fee: e.target.value }))} placeholder="e.g. 150" />
                 <span style={{ fontSize: '0.72rem', color: 'var(--slate-400)' }}>{t('reg.monthlyFeeHint')}</span>
               </div>

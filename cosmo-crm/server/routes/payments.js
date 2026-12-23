@@ -8,8 +8,26 @@ r.get('/', (req, res) => {
     FROM payments p LEFT JOIN students s ON p.student_id = s.id WHERE 1=1`;
   const params = [];
   if (student_id) { sql += ' AND p.student_id = ?'; params.push(student_id); }
-  sql += ' ORDER BY p.confirmed_at DESC LIMIT 100';
+  sql += ' ORDER BY datetime(p.confirmed_at) DESC, p.id DESC LIMIT 300';
   res.json(db.prepare(sql).all(...params));
+});
+
+// Income totals, straight from the payments table, so a deleted payment
+// drops out of them immediately.
+r.get('/totals', (req, res) => {
+  const q = (where) => db.prepare(`SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt FROM payments ${where}`).get();
+  res.json({
+    all_time: q(''),
+    this_month: q("WHERE datetime(confirmed_at) >= datetime('now', 'start of month')"),
+    last_month: q("WHERE datetime(confirmed_at) >= datetime('now', 'start of month', '-1 month') AND datetime(confirmed_at) < datetime('now', 'start of month')"),
+  });
+});
+
+// Remove a payment entered by mistake (e.g. saved twice).
+r.delete('/:id', (req, res) => {
+  const result = db.deletePayment(Number(req.params.id));
+  if (!result) return res.status(404).json({ error: 'Payment not found' });
+  res.json({ ok: true, ...result });
 });
 
 r.get('/summary', (req, res) => {

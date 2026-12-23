@@ -47,6 +47,23 @@ r.get('/former', (req, res) => {
 // Registered before '/:id' for the same reason as '/former'.
 r.get('/repeat-late', (req, res) => res.json(db.repeatLatePayers()));
 
+// Students added in the last `days` days (90 by default), current and former,
+// with what they have paid and attended so far.
+r.get('/recent', (req, res) => {
+  const days = Math.min(Math.max(parseInt(req.query.days, 10) || 90, 1), 730);
+  res.json(db.prepare(`
+    SELECT s.*, g.name AS group_name, lg.name AS last_group_name,
+      (SELECT COUNT(*) FROM payments p WHERE p.student_id = s.id) AS payment_count,
+      (SELECT COALESCE(SUM(amount), 0) FROM payments p WHERE p.student_id = s.id) AS total_paid,
+      (SELECT COUNT(*) FROM lessons l WHERE l.student_id = s.id AND l.absent = 0) AS attended,
+      (SELECT COUNT(*) FROM lessons l WHERE l.student_id = s.id AND l.absent = 1) AS absent_count
+    FROM students s
+    LEFT JOIN groups g ON g.id = s.group_id
+    LEFT JOIN groups lg ON lg.id = s.last_group_id
+    WHERE datetime(s.created_at) >= datetime('now', ?)
+    ORDER BY datetime(s.created_at) DESC, s.id DESC`).all(`-${days} days`));
+});
+
 r.get('/:id', (req, res) => {
   const row = db.prepare(`SELECT s.*, g.name as group_name, c.name as coach_name
     FROM students s
@@ -69,6 +86,9 @@ r.post('/', (req, res) => {
     birth_date, sector, chess_platform, chess_username, monthly_fee, chess_category } = req.body;
   if (!name) return res.status(400).json({ error: 'Name required' });
   const fee = monthly_fee === '' || monthly_fee == null ? null : Number(monthly_fee);
+  // The first month is paid on enrolment; without a fee that payment cannot
+  // be recorded, which is how students ended up with no initial payment.
+  if (fee == null || !Number.isFinite(fee) || fee < 0) return res.status(400).json({ error: 'Monthly fee is required' });
   const result = db.prepare(`INSERT INTO students (name, surname, whatsapp_number, parent_whatsapp, level, fide_rating, coach_id, group_id, notes, birth_date, sector, chess_platform, chess_username, monthly_fee, chess_category)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(name, surname || '', whatsapp_number || null, parent_whatsapp || null, level || 'beginner', parseFideRating(fide_rating), coach_id || null, group_id || null, notes || '',
     birth_date || null, sector || null, chess_platform || null, chess_username || null, fee, chess_category || null);
@@ -77,6 +97,23 @@ r.post('/', (req, res) => {
     require('../services/chessRatings').updateRatingsFor('students', result.lastInsertRowid, chess_platform, chess_username).catch(() => {});
   }
   res.status(201).json({ id: result.lastInsertRowid });
+});
+
+// Record the enrolment payment for a student who has none (added before it
+// was recorded automatically, or without a fee). It is dated when they joined,
+// so it does not change which lessons count toward the next payment.
+r.post('/:id/initial-payment', (req, res) => {
+  const s = db.prepare('SELECT id, created_at, monthly_fee FROM students WHERE id = ?').get(req.params.id);
+  if (!s) return res.status(404).json({ error: 'Not found' });
+  if (db.prepare('SELECT 1 FROM payments WHERE student_id = ?').get(s.id)) return res.status(409).json({ error: 'This student already has a payment recorded' });
+  const amount = Number(req.body.amount ?? s.monthly_fee);
+  if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Enter the amount paid' });
+  db.transaction(() => {
+    if (s.monthly_fee == null) db.prepare("UPDATE students SET monthly_fee = ?, updated_at = datetime('now') WHERE id = ?").run(amount, s.id);
+    db.recordInitialPayment(s.id, amount, s.created_at);
+    db.recomputeLessonsSincePayment(s.id);
+  })();
+  res.json({ ok: true });
 });
 
 // Re-fetch a student's online ratings on demand.
@@ -117,7 +154,12 @@ r.put('/:id', (req, res) => {
   for (const k of NULLABLE_IDS) if (has(k)) add(k, body[k] === '' || body[k] == null ? null : Number(body[k]));
   if (has('fide_rating')) add('fide_rating', parseFideRating(body.fide_rating));
   if (has('monthly_fee')) add('monthly_fee', body.monthly_fee === '' || body.monthly_fee == null ? null : Number(body.monthly_fee));
-  if (has('active')) add('active', body.active ? 1 : 0);
+  if (has('active')) {
+    add('active', body.active ? 1 : 0);
+    // Keep the archive's stop date right whichever way a student is switched.
+    if (body.active) add('deactivated_at', null);
+    else sets.push("deactivated_at = COALESCE(deactivated_at, datetime('now'))");
+  }
 
   if (!sets.length) return res.json({ ok: true, updated: 0 });
 

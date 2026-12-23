@@ -105,6 +105,8 @@ r.post('/:id/enroll', (req, res) => {
   const { group_id, new_group, monthly_fee } = req.body || {};
   if (!group_id && !new_group) return res.status(400).json({ error: 'Choose a group or provide a new one' });
   const fee = monthly_fee === '' || monthly_fee == null ? null : Number(monthly_fee);
+  // Needed to record the first month's payment, which is taken on enrolment.
+  if (fee == null || !Number.isFinite(fee) || fee < 0) return res.status(400).json({ error: 'Monthly fee is required' });
 
   // Map the public form's level wording onto the students table's values.
   const LEVELS = {

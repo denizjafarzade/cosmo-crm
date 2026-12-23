@@ -85,6 +85,13 @@ function checkAutoLessons() {
     WHERE gs.day_of_week = ? AND g.auto_increment_lessons = 1
   `).all(currentDay);
 
+  // The academy's calendar day: cancellations are stored by it, and the UTC
+  // date differs from it between midnight and 04:00 in Baku.
+  const att = require('./attendance');
+  const today = att.localDate(now);
+  const dayStart = att.zonedToUtc(today, '00:00').toISOString();
+  const dayEnd = att.zonedToUtc(att.addDays(today, 1), '00:00').toISOString();
+
   for (const sched of schedules) {
     const [h, m] = sched.time.split(':').map(Number);
     // The lesson is recorded as soon as its scheduled start time arrives — the
@@ -95,7 +102,7 @@ function checkAutoLessons() {
     const startMinutes = h * 60 + m;
     if (currentMinutes < startMinutes) continue;
 
-    const idempKey = `autolesson-${sched.gid}-${now.toISOString().slice(0, 10)}-${sched.time}`;
+    const idempKey = `autolesson-${sched.gid}-${today}-${sched.time}`;
     const existing = db.prepare('SELECT id FROM scheduled_sends WHERE idempotency_key = ?').get(idempKey);
     if (existing) continue;
 
@@ -104,8 +111,8 @@ function checkAutoLessons() {
     // lessons.
     // A cancelled slot (or a cancelled day) must not create a lesson.
     const cancelled = db.prepare(
-      "SELECT 1 FROM lesson_cancellations WHERE group_id = ? AND date = date('now') AND (slot_time IS NULL OR slot_time = ?) LIMIT 1"
-    ).get(sched.gid, sched.time);
+      "SELECT 1 FROM lesson_cancellations WHERE group_id = ? AND date = ? AND (slot_time IS NULL OR slot_time = ?) LIMIT 1"
+    ).get(sched.gid, today, sched.time);
     if (cancelled) {
       db.prepare(`INSERT OR IGNORE INTO scheduled_sends (type, group_id, message, scheduled_at, sent, idempotency_key)
         VALUES ('auto-lesson', ?, 'Skipped — lesson cancelled', datetime('now'), 1, ?)`).run(sched.gid, idempKey);
@@ -114,8 +121,8 @@ function checkAutoLessons() {
     }
 
     const slotDone = db.prepare(
-      "SELECT 1 FROM lessons WHERE group_id = ? AND date(occurred_at) = date('now') AND slot_time = ? LIMIT 1"
-    ).get(sched.gid, sched.time);
+      "SELECT 1 FROM lessons WHERE group_id = ? AND datetime(occurred_at) >= datetime(?) AND datetime(occurred_at) < datetime(?) AND slot_time = ? LIMIT 1"
+    ).get(sched.gid, dayStart, dayEnd, sched.time);
     if (slotDone) {
       db.prepare(`INSERT OR IGNORE INTO scheduled_sends (type, group_id, message, scheduled_at, sent, idempotency_key)
         VALUES ('auto-lesson', ?, 'Skipped — slot already has a lesson today', datetime('now'), 1, ?)`).run(sched.gid, idempKey);
@@ -125,27 +132,10 @@ function checkAutoLessons() {
     db.prepare(`INSERT INTO scheduled_sends (type, group_id, message, scheduled_at, sent, idempotency_key)
       VALUES ('auto-lesson', ?, 'Auto lesson increment', datetime('now'), 1, ?)`).run(sched.gid, idempKey);
 
-    const newLesson = sched.current_lesson_number + 1;
-    const isoNow = now.toISOString();
-    const students = db.prepare('SELECT * FROM students WHERE group_id = ? AND active = 1').all(sched.gid);
-
-    db.transaction(() => {
-      db.prepare("UPDATE groups SET current_lesson_number = ?, updated_at = datetime('now') WHERE id = ?").run(newLesson, sched.gid);
-      const stmtL = db.prepare('INSERT INTO lessons (group_id, student_id, lesson_number, occurred_at, is_excused, counts_toward_payment, absent, slot_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-      for (const s of students) {
-        // A paused student must not accrue lessons while suspended — the
-        // manual "Lesson Done" flow already accounts for this; auto-created
-        // lessons need the same check.
-        const suspended = s.suspended_until_lesson != null && newLesson <= s.suspended_until_lesson;
-        stmtL.run(sched.gid, s.id, newLesson, isoNow, suspended ? 1 : 0, suspended ? 0 : 1, suspended ? 1 : 0, sched.time);
-      }
-      // Derive counters from lesson rows (never increment) so they stay correct
-      // no matter how attendance is later edited.
-      for (const s of students) db.recomputeLessonsSincePayment(s.id);
-      const cycle = parseInt(getSetting('payment_cycle_lessons') || '8', 10);
-      db.prepare(`UPDATE students SET payment_status = 'due' WHERE group_id = ? AND active = 1 AND payment_status = 'paid' AND lessons_since_payment >= ?`)
-        .run(sched.gid, cycle);
-    })();
+    // Paused students become allowed absences, and absences entered ahead of
+    // time (the "Absent → next lesson" option) are applied here.
+    const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(sched.gid);
+    const newLesson = att.recordLesson(group, { occurredAt: now.toISOString(), slotTime: sched.time, date: today });
 
     // After the lesson's duration ends, send homework at a random human-like time.
     scheduleHomeworkAfterLesson(sched.gid, newLesson, sched.time);
@@ -342,9 +332,13 @@ function checkPaymentForGroup(groupId) {
         db.prepare("UPDATE students SET payment_status = 'due', updated_at = datetime('now') WHERE id = ?").run(student.id);
       }
       // Send reminder if we haven't sent one for this exact lesson count
+      // Remembered, so re-saving the same lesson does not restart the
+      // reminder sequence at #1 for this cycle.
       const idempKey = `payment-${student.id}-lessons-${student.lessons_since_payment}`;
       const existing = db.prepare('SELECT id FROM scheduled_sends WHERE idempotency_key = ?').get(idempKey);
       if (!existing) {
+        db.prepare(`INSERT OR IGNORE INTO scheduled_sends (type, student_id, message, scheduled_at, sent, idempotency_key)
+          VALUES ('payment-cycle', ?, 'Cycle reached', datetime('now'), 1, ?)`).run(student.id, idempKey);
         sendPaymentReminder(student, 1);
       }
     }
@@ -374,7 +368,7 @@ async function _sendPaymentReminder(student, reminderNumber) {
 
   const paymentInstructions = getSetting('payment_instructions') || '';
   const instrBlock = paymentInstructions ? `\n\n${paymentInstructions}` : '';
-  const amountText = student.payment_amount ? `\n💵 Amount: ${student.payment_amount} AZN` : '';
+  const amountText = student.monthly_fee ? `\n💵 Amount: ${student.monthly_fee} AZN` : '';
   const message = reminderNumber === 1
     ? `💰 Payment reminder for ${student.name} ${student.surname}: ${student.lessons_since_payment} lessons completed since last payment.${amountText}\n\nPlease arrange payment at your convenience.${instrBlock}`
     : `💰 Follow-up reminder (#${reminderNumber}) for ${student.name} ${student.surname}: Payment is still pending for ${student.lessons_since_payment} lessons.${amountText}${instrBlock}`;
@@ -438,10 +432,12 @@ function generateWeeklyReport() {
   const reportDay = parseInt(getSetting('weekly_report_day') || '1', 10);
   const reportTime = getSetting('weekly_report_time') || '09:00';
   const now = new Date();
+  // Day and time are the academy's, not the server's (a VPS clock is UTC).
+  const local = getZonedNow(getSetting('timezone') || 'Asia/Baku');
 
-  if (now.getDay() !== reportDay) return;
+  if (local.dayOfWeek !== reportDay) return;
   const [rh, rm] = reportTime.split(':').map(Number);
-  if (now.getHours() !== rh || now.getMinutes() !== rm) return;
+  if (local.hour !== rh || local.minute !== rm) return;
 
   const weekStart = new Date(now);
   weekStart.setDate(weekStart.getDate() - 7);
@@ -453,9 +449,10 @@ function generateWeeklyReport() {
   const totalActive = db.prepare("SELECT COUNT(*) as cnt FROM students WHERE active = 1").get().cnt;
   const payDue = db.prepare("SELECT COUNT(*) as cnt FROM students WHERE payment_status = 'due' AND active = 1").get().cnt;
   const payOverdue = db.prepare("SELECT COUNT(*) as cnt FROM students WHERE payment_status = 'overdue' AND active = 1").get().cnt;
-  const newStudents = db.prepare(`SELECT COUNT(*) as cnt FROM students WHERE created_at >= ?`).get(wsStr).cnt;
-  const lessonsCount = db.prepare(`SELECT COUNT(DISTINCT id) as cnt FROM lessons WHERE occurred_at >= ?`).get(wsStr).cnt;
-  const excused = db.prepare(`SELECT COUNT(*) as cnt FROM lessons WHERE is_excused = 1 AND occurred_at >= ?`).get(wsStr).cnt;
+  const newStudents = db.prepare(`SELECT COUNT(*) as cnt FROM students WHERE datetime(created_at) >= datetime(?)`).get(wsStr).cnt;
+  // One lesson is one row per student, so count distinct group lessons.
+  const lessonsCount = db.prepare(`SELECT COUNT(DISTINCT group_id || '-' || lesson_number) as cnt FROM lessons WHERE datetime(occurred_at) >= datetime(?)`).get(wsStr).cnt;
+  const excused = db.prepare(`SELECT COUNT(*) as cnt FROM lessons WHERE absent = 1 AND is_excused = 1 AND datetime(occurred_at) >= datetime(?)`).get(wsStr).cnt;
   const hwSent = db.prepare(`SELECT COUNT(*) as cnt FROM send_log WHERE type = 'homework' AND status = 'success' AND created_at >= ?`).get(wsStr).cnt;
 
   const report = { totalActive, payDue, payOverdue, newStudents, lessonsCount, excused, hwSent };

@@ -233,7 +233,9 @@ r.post('/:id/record-absence', (req, res) => {
     'SELECT * FROM lessons WHERE group_id = ? AND student_id = ? AND lesson_number = ?'
   ).get(groupId, student_id, ln);
 
-  const nowCounts = present ? 1 : (excused ? 0 : 1);
+  // An absence never counts toward payment, allowed or not — the same rule
+  // as the dashboard attendance and the timetable.
+  const nowCounts = present ? 1 : 0;
   const nowAbsent = present ? 0 : 1;
   const nowExcused = present ? 0 : (excused ? 1 : 0);
 
@@ -252,6 +254,7 @@ r.post('/:id/record-absence', (req, res) => {
     // deriving is idempotent (re-submitting the same edit twice can't double
     // count), where an increment/decrement can drift out of sync over time.
     db.recomputeLessonsSincePayment(student_id);
+    db.syncPaymentStatus(student_id);
   })();
 
   res.json({ ok: true, lesson_number: ln, absent: nowAbsent === 1, excused: nowExcused === 1 });
