@@ -4,14 +4,16 @@ const r = Router();
 
 r.get('/', (req, res) => {
   const { level, group_id, coach_id, payment_status, active } = req.query;
-  let sql = `SELECT s.*, g.name as group_name, g.current_lesson_number as group_current_lesson, c.name as coach_name
+  let sql = `SELECT s.*, g.name as group_name, g.current_lesson_number as group_current_lesson, c.name as coach_name,
+      (SELECT GROUP_CONCAT(eg.name, ', ') FROM student_groups sg JOIN groups eg ON eg.id = sg.group_id WHERE sg.student_id = s.id) AS extra_group_names,
+      (SELECT GROUP_CONCAT(sg.group_id) FROM student_groups sg WHERE sg.student_id = s.id) AS extra_group_ids
     FROM students s
     LEFT JOIN groups g ON s.group_id = g.id
     LEFT JOIN coaches c ON s.coach_id = c.id WHERE 1=1`;
   const params = [];
 
   if (level) { sql += ' AND s.level = ?'; params.push(level); }
-  if (group_id) { sql += ' AND s.group_id = ?'; params.push(group_id); }
+  if (group_id) { sql += ` AND ${db.IN_GROUP}`; params.push(group_id, group_id); }
   if (coach_id) { sql += ' AND s.coach_id = ?'; params.push(coach_id); }
   if (payment_status) { sql += ' AND s.payment_status = ?'; params.push(payment_status); }
   if (active !== undefined) { sql += ' AND s.active = ?'; params.push(active === 'true' ? 1 : 0); }
@@ -71,8 +73,16 @@ r.get('/:id', (req, res) => {
     LEFT JOIN coaches c ON s.coach_id = c.id
     WHERE s.id = ?`).get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
+  row.extra_group_ids = db.extraGroupIds(row.id);
+  row.cycle = db.cycleFor(row);
   res.json(row);
 });
+
+// Lessons per payment cycle: a positive whole number, or null for the default.
+function parseCycle(value) {
+  const n = parseInt(value, 10);
+  return n > 0 && n <= 100 ? n : null;
+}
 
 // Normalizes a fide_rating input into a number or null. Empty string/undefined/null => null.
 function parseFideRating(value) {
@@ -83,7 +93,7 @@ function parseFideRating(value) {
 
 r.post('/', (req, res) => {
   const { name, surname, whatsapp_number, parent_whatsapp, level, fide_rating, coach_id, group_id, notes,
-    birth_date, sector, chess_platform, chess_username, monthly_fee, chess_category } = req.body;
+    birth_date, sector, chess_platform, chess_username, monthly_fee, chess_category, lessons_per_cycle, extra_group_ids } = req.body;
   if (!name) return res.status(400).json({ error: 'Name required' });
   const fee = monthly_fee === '' || monthly_fee == null ? null : Number(monthly_fee);
   // The first month is paid on enrolment; without a fee that payment cannot
@@ -92,6 +102,9 @@ r.post('/', (req, res) => {
   const result = db.prepare(`INSERT INTO students (name, surname, whatsapp_number, parent_whatsapp, level, fide_rating, coach_id, group_id, notes, birth_date, sector, chess_platform, chess_username, monthly_fee, chess_category)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(name, surname || '', whatsapp_number || null, parent_whatsapp || null, level || 'beginner', parseFideRating(fide_rating), coach_id || null, group_id || null, notes || '',
     birth_date || null, sector || null, chess_platform || null, chess_username || null, fee, chess_category || null);
+  const perCycle = parseCycle(lessons_per_cycle);
+  if (perCycle) db.prepare('UPDATE students SET lessons_per_cycle = ? WHERE id = ?').run(perCycle, result.lastInsertRowid);
+  if (Array.isArray(extra_group_ids)) db.setExtraGroups(result.lastInsertRowid, extra_group_ids);
   db.recordInitialPayment(result.lastInsertRowid, fee);
   if (chess_platform && chess_username) {
     require('../services/chessRatings').updateRatingsFor('students', result.lastInsertRowid, chess_platform, chess_username).catch(() => {});
@@ -154,6 +167,7 @@ r.put('/:id', (req, res) => {
   for (const k of NULLABLE_IDS) if (has(k)) add(k, body[k] === '' || body[k] == null ? null : Number(body[k]));
   if (has('fide_rating')) add('fide_rating', parseFideRating(body.fide_rating));
   if (has('monthly_fee')) add('monthly_fee', body.monthly_fee === '' || body.monthly_fee == null ? null : Number(body.monthly_fee));
+  if (has('lessons_per_cycle')) add('lessons_per_cycle', parseCycle(body.lessons_per_cycle));
   if (has('active')) {
     add('active', body.active ? 1 : 0);
     // Keep the archive's stop date right whichever way a student is switched.
@@ -161,7 +175,15 @@ r.put('/:id', (req, res) => {
     else sets.push("deactivated_at = COALESCE(deactivated_at, datetime('now'))");
   }
 
-  if (!sets.length) return res.json({ ok: true, updated: 0 });
+  if (Array.isArray(body.extra_group_ids)) {
+    if (!db.prepare('SELECT 1 FROM students WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
+    // Applied after the main group changes below, so it is never listed twice.
+    var extraGroups = body.extra_group_ids;
+  }
+  if (!sets.length) {
+    if (extraGroups) db.setExtraGroups(Number(req.params.id), extraGroups);
+    return res.json({ ok: true, updated: extraGroups ? 1 : 0 });
+  }
 
   const before = db.prepare('SELECT chess_platform, chess_username FROM students WHERE id = ?').get(req.params.id);
   if (!before) return res.status(404).json({ error: 'Not found' });
@@ -169,6 +191,9 @@ r.put('/:id', (req, res) => {
   sets.push("updated_at = datetime('now')");
   params.push(req.params.id);
   const info = db.prepare(`UPDATE students SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  if (extraGroups) db.setExtraGroups(Number(req.params.id), extraGroups);
+  // A changed cycle (e.g. once a week = 4 lessons) can change paid/due.
+  if (has('lessons_per_cycle')) db.syncPaymentStatus(Number(req.params.id));
 
   // Re-fetch ratings when the linked account changed.
   const newUser = has('chess_username') ? body.chess_username : before.chess_username;
@@ -190,6 +215,7 @@ r.delete('/:id', (req, res) => {
     deactivated_at = datetime('now'),
     group_id = NULL, coach_id = NULL,
     suspended_until_lesson = NULL, updated_at = datetime('now') WHERE id = ?`).run(req.params.id);
+  db.prepare('DELETE FROM student_groups WHERE student_id = ?').run(req.params.id);
   res.json({ ok: true });
 });
 

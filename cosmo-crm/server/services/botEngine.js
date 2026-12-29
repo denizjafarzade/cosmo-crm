@@ -74,10 +74,10 @@ const DAYS = ['Bazar', 'B.e', 'Ç.a', 'Çərşənbə', 'C.a', 'Cümə', 'Şənb�
 const cycle = () => parseInt(db.getSetting('payment_cycle_lessons') || '8', 10);
 const fullName = (s) => `${s.name}${s.surname ? ' ' + s.surname : ''}`;
 
-function todayIso() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+// The academy's date and weekday (Baku), not the server's clock.
+const att = () => require('./attendance');
+function todayIso() { return att().localDate(); }
+function todayDow() { return att().dayOfWeek(todayIso()); }
 
 // =========================================================================
 // ADMIN
@@ -85,10 +85,10 @@ function todayIso() {
 async function adminMenu(waId) {
   const newRegs = db.prepare("SELECT COUNT(*) c FROM registrations WHERE status = 'new'").get().c;
   const overdue = db.prepare(
-    'SELECT COUNT(*) c FROM students WHERE active = 1 AND lessons_since_payment > ?'
+    'SELECT COUNT(*) c FROM students WHERE active = 1 AND lessons_since_payment > COALESCE(lessons_per_cycle, ?)'
   ).get(cycle()).c;
   const todayCount = db.prepare(`SELECT COUNT(*) c FROM group_schedules WHERE day_of_week = ?`)
-    .get(new Date().getDay()).c;
+    .get(todayDow()).c;
 
   return wa.sendList(waId, {
     header: 'Cosmo Chess CRM',
@@ -167,7 +167,7 @@ async function adminRegistrationDetail(waId, regId) {
 }
 
 async function adminEnrollPick(waId, regId) {
-  const groups = db.prepare(`SELECT g.*, (SELECT COUNT(*) FROM students s WHERE s.group_id = g.id AND s.active = 1) AS cnt
+  const groups = db.prepare(`SELECT g.*, (SELECT COUNT(*) FROM students s WHERE s.active = 1 AND (s.group_id = g.id OR s.id IN (SELECT student_id FROM student_groups sg WHERE sg.group_id = g.id))) AS cnt
     FROM groups g ORDER BY g.name LIMIT 9`).all();
   if (!groups.length) return wa.sendText(waId, 'Hələ qrup yoxdur. Əvvəlcə CRM-də qrup yaradın.');
 
@@ -237,9 +237,9 @@ function doEnroll(regId, groupId) {
 }
 
 async function adminToday(waId) {
-  const dow = new Date().getDay();
+  const dow = todayDow();
   const slots = db.prepare(`SELECT gs.*, g.name AS group_name, g.id AS gid,
-      (SELECT COUNT(*) FROM students s WHERE s.group_id = g.id AND s.active = 1) AS cnt
+      (SELECT COUNT(*) FROM students s WHERE s.active = 1 AND (s.group_id = g.id OR s.id IN (SELECT student_id FROM student_groups sg WHERE sg.group_id = g.id))) AS cnt
     FROM group_schedules gs JOIN groups g ON g.id = gs.group_id
     WHERE gs.day_of_week = ? ORDER BY gs.time`).all(dow);
   if (!slots.length) return wa.sendText(waId, `📅 Bu gün (${DAYS[dow]}) dərs yoxdur.`);
@@ -268,9 +268,7 @@ async function adminToday(waId) {
 async function adminSlot(waId, groupId, time) {
   const g = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   if (!g) return wa.sendText(waId, 'Qrup tapılmadı.');
-  const students = db.prepare(
-    'SELECT * FROM students WHERE group_id = ? AND active = 1 ORDER BY name'
-  ).all(groupId);
+  const students = db.groupMembers(groupId);
 
   setState(waId, 'attendance', 'collect', { groupId: Number(groupId), time, absent: [] });
 
@@ -285,9 +283,7 @@ async function adminSlot(waId, groupId, time) {
 
 async function handleAttendanceInput(waId, state, text) {
   const { groupId, time } = state.data;
-  const students = db.prepare(
-    'SELECT * FROM students WHERE group_id = ? AND active = 1 ORDER BY name'
-  ).all(groupId);
+  const students = db.groupMembers(groupId);
   const t = text.trim().toLowerCase();
 
   if (t === 'ləğv' || t === 'legv' || t === 'cancel') {
@@ -324,45 +320,30 @@ async function handleAttendanceInput(waId, state, text) {
 function finishAttendance(waId, data, excused) {
   const { groupId, time, absent = [] } = data;
   const g = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
-  const students = db.prepare(
-    'SELECT * FROM students WHERE group_id = ? AND active = 1'
-  ).all(groupId);
-
-  const lessonNo = (g.current_lesson_number || 0) + 1;
-  const run = db.transaction(() => {
-    let inserted = 0;
-    for (const s of students) {
-      const isAbsent = absent.includes(s.id);
-      const already = db.prepare(`SELECT 1 FROM lessons WHERE student_id = ? AND group_id = ?
-        AND date(occurred_at) = date('now') AND slot_time = ?`).get(s.id, groupId, time);
-      if (already) continue;
-      db.prepare(`INSERT INTO lessons
-        (group_id, student_id, lesson_number, occurred_at, is_excused, counts_toward_payment, absent, slot_time)
-        VALUES (?, ?, ?, datetime('now'), ?, ?, ?, ?)`)
-        .run(groupId, s.id, lessonNo, isAbsent && excused ? 1 : 0, isAbsent ? 0 : 1, isAbsent ? 1 : 0, time);
-      db.recomputeLessonsSincePayment(s.id);
-      inserted++;
-    }
-    // Only advance the group's lesson counter when this slot actually produced
-    // new rows; re-opening an already-recorded slot must not bump it again.
-    if (inserted > 0) {
-      db.prepare("UPDATE groups SET current_lesson_number = ?, updated_at = datetime('now') WHERE id = ?")
-        .run(lessonNo, groupId);
-    }
-    return inserted;
-  });
-  const inserted = run();
+  const students = db.groupMembers(groupId);
   clearState(waId);
-
-  if (inserted === 0) {
-    return wa.sendText(waId,
-      `ℹ️ *${g.name}* ${time} dərsi bu gün artıq qeyd olunub — dəyişiklik edilmədi.\n` +
-      `Düzəliş lazımdırsa CRM-dən edin.`);
+  // Same path as the CRM's Attendance page: creates today's lesson if it is
+  // not recorded yet (applying planned absences and pauses of students), or
+  // corrects it if it is.
+  const marks = {};
+  for (const s of students) marks[s.id] = absent.includes(s.id) ? (excused ? 'excused' : 'unexcused') : 'present';
+  let result;
+  try {
+    result = att().setSlot({ group_id: groupId, date: todayIso(), slot_time: time, marks, createIfMissing: true });
+  } catch (e) {
+    return wa.sendText(waId, `⚠️ ${e.message}`);
   }
-
+  if (result.mode === 'planned') {
+    return wa.sendText(waId, `🗓 *${g.name}* ${time} dərsi hələ başlamayıb — qayıblar qeyd edildi, dərs yazılanda tətbiq olunacaq.`);
+  }
+  if (result.mode === 'created') {
+    const { sendHomeworkForLesson, checkPaymentForGroup } = require('./scheduler');
+    try { sendHomeworkForLesson(Number(groupId), result.lesson_number); } catch (e) {}
+    try { checkPaymentForGroup(Number(groupId)); } catch (e) {}
+  }
   const present = students.length - absent.length;
   return wa.sendText(waId,
-    `✅ Dərs #${lessonNo} yazıldı — *${g.name}* ${time}\n` +
+    `✅ Dərs #${result.lesson_number} ${result.mode === 'created' ? 'yazıldı' : 'yeniləndi'} — *${g.name}* ${time}\n` +
     `İştirak: ${present} · Qayıb: ${absent.length}${absent.length ? (excused ? ' (üzrlü)' : ' (üzrsüz)') : ''}`);
 }
 
@@ -370,7 +351,7 @@ async function adminPayments(waId) {
   const c = cycle();
   const due = db.prepare(`SELECT s.*, g.name AS group_name FROM students s
     LEFT JOIN groups g ON g.id = s.group_id
-    WHERE s.active = 1 AND s.lessons_since_payment > ?
+    WHERE s.active = 1 AND s.lessons_since_payment > COALESCE(s.lessons_per_cycle, ?)
     ORDER BY s.lessons_since_payment DESC LIMIT 9`).all(c);
   if (!due.length) return wa.sendText(waId, '✅ Gecikmiş ödəniş yoxdur.');
 
@@ -405,7 +386,7 @@ async function adminStudentCard(waId, studentId) {
     `*${fullName(s)}*\n` +
     `👥 ${s.group_name || 'qrupsuz'}\n` +
     `📞 ${s.whatsapp_number || '—'}${s.parent_whatsapp ? ` (valideyn: ${s.parent_whatsapp})` : ''}\n` +
-    `📚 Ödənişdən sonra: *${s.lessons_since_payment}* / ${cycle()} dərs\n` +
+    `📚 Ödənişdən sonra: *${s.lessons_since_payment}* / ${db.cycleFor(s)} dərs\n` +
     `✅ Ümumi iştirak: ${attended}\n` +
     `💳 Son ödəniş: ${lastPay ? `${lastPay.amount} AZN · ${lastPay.confirmed_at.slice(0, 10)}` : '—'}`);
 
@@ -418,7 +399,7 @@ async function adminStudentCard(waId, studentId) {
 
 async function adminGroups(waId) {
   const groups = db.prepare(`SELECT g.*, c.name AS coach,
-      (SELECT COUNT(*) FROM students s WHERE s.group_id = g.id AND s.active = 1) AS cnt
+      (SELECT COUNT(*) FROM students s WHERE s.active = 1 AND (s.group_id = g.id OR s.id IN (SELECT student_id FROM student_groups sg WHERE sg.group_id = g.id))) AS cnt
     FROM groups g LEFT JOIN coaches c ON c.id = g.coach_id ORDER BY g.name`).all();
   if (!groups.length) return wa.sendText(waId, 'Qrup yoxdur.');
 
@@ -438,7 +419,7 @@ async function adminReport(waId) {
     week: db.prepare("SELECT COUNT(*) c FROM lessons WHERE absent = 0 AND date(occurred_at) >= date('now','-7 days')").get().c,
     absent: db.prepare("SELECT COUNT(*) c FROM lessons WHERE absent = 1 AND date(occurred_at) >= date('now','-7 days')").get().c,
     revenue: db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date(confirmed_at) >= date('now','-30 days')").get().s,
-    overdue: db.prepare('SELECT COUNT(*) c FROM students WHERE active = 1 AND lessons_since_payment > ?').get(c).c,
+    overdue: db.prepare('SELECT COUNT(*) c FROM students WHERE active = 1 AND lessons_since_payment > COALESCE(lessons_per_cycle, ?)').get(c).c,
     newRegs: db.prepare("SELECT COUNT(*) c FROM registrations WHERE date(created_at) >= date('now','-7 days')").get().c,
   };
   return wa.sendText(waId,
@@ -566,7 +547,7 @@ async function parentStatus(waId, contact) {
     LEFT JOIN groups g ON g.id = s.group_id WHERE s.id = ?`).get(contact.student_id);
   if (!s) return wa.sendText(waId, 'Məlumat tapılmadı. Müəllimlə əlaqə saxlayın.');
 
-  const c = cycle();
+  const c = db.cycleFor(s);
   const left = Math.max(0, c - (s.lessons_since_payment || 0));
   const attended = db.prepare('SELECT COUNT(*) c FROM lessons WHERE student_id = ? AND absent = 0').get(s.id).c;
 

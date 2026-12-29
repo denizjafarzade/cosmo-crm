@@ -5,9 +5,6 @@ import { t } from '../i18n';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-// Matches the server's own payment-cycle length (see Students.jsx's
-// PAYMENT_CYCLE) — not fetched from Settings since nothing else here does.
-const PAYMENT_CYCLE = 8;
 
 function ymd(date) {
   const y = date.getFullYear();
@@ -21,6 +18,9 @@ export default function AttendanceCalendar({ student, onClose }) {
   const [payments, setPayments] = useState(null);
   const now = new Date();
   const [view, setView] = useState({ year: now.getFullYear(), month: now.getMonth() });
+  // The student's own cycle (4 for once a week), else the academy setting.
+  const [PAYMENT_CYCLE, setCycle] = useState(student.lessons_per_cycle > 0 ? student.lessons_per_cycle : 8);
+  useEffect(() => { api.getStudent(student.id).then(s => s && s.cycle && setCycle(s.cycle)).catch(() => {}); }, [student.id]);
 
   useEffect(() => {
     api.getLessons({ student_id: student.id }).then(setLessons).catch(() => setLessons([]));
@@ -54,7 +54,7 @@ export default function AttendanceCalendar({ student, onClose }) {
       if (segCount % PAYMENT_CYCLE === 0) days.add((l.occurred_at || '').slice(0, 10));
     }
     return days;
-  }, [lessons, payments]);
+  }, [lessons, payments, PAYMENT_CYCLE]);
 
   // Map date-string -> { attended, excused, unexcused, cycleComplete }
   const dayMap = useMemo(() => {
@@ -184,7 +184,7 @@ export default function AttendanceCalendar({ student, onClose }) {
     ctx.fillText('Unexcused', gridX + 376, ly + 4);
     ctx.beginPath(); ctx.arc(gridX + 490, ly, 6, 0, Math.PI * 2); ctx.fillStyle = '#dc2626'; ctx.fill();
     ctx.fillStyle = '#475569';
-    ctx.fillText('8 lessons completed', gridX + 504, ly + 4);
+    ctx.fillText(`${PAYMENT_CYCLE} lessons completed`+'', gridX + 504, ly + 4);
 
     const url = canvas.toDataURL('image/png');
     const a = document.createElement('a');
@@ -230,7 +230,7 @@ export default function AttendanceCalendar({ student, onClose }) {
                   const cycleComplete = info && info.cycleComplete;
                   return (
                     <div key={i} style={{ aspectRatio: '1', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                      <div style={{ position: 'relative', width: 34, height: 34 }} title={cycleComplete ? '8 lessons completed here' : undefined}>
+                      <div style={{ position: 'relative', width: 34, height: 34 }} title={cycleComplete ? `${PAYMENT_CYCLE} lessons completed`+' here' : undefined}>
                         <div style={{
                           width: 34, height: 34, borderRadius: '50%',
                           display: 'flex', alignItems: 'center', justifyContent: 'center',

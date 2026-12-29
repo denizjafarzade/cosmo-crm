@@ -77,23 +77,26 @@ r.get('/dashboard', (req, res) => {
     LIMIT 5
   `).all();
 
-  // Full weekly timetable (all days)
+  // Full weekly timetable (all days). "Today" is the academy's day (Baku).
+  const att = require('../services/attendance');
+  const today = att.localDate();
+  const dayFrom = att.zonedToUtc(today).toISOString(), dayTo = att.zonedToUtc(att.addDays(today, 1)).toISOString();
   const todaySchedule = db.prepare(`
     SELECT gs.time, gs.day_of_week, g.id as group_id, g.name as group_name,
            g.current_lesson_number, g.auto_increment_lessons, g.lesson_duration_minutes as duration,
-           (SELECT COUNT(*) FROM students s WHERE s.group_id = g.id AND s.active = 1) as student_count,
-           (SELECT COUNT(*) FROM lessons l WHERE l.group_id = g.id AND date(l.occurred_at) = date('now') AND l.slot_time = gs.time) > 0 as marked_today,
+           (SELECT COUNT(*) FROM students s WHERE s.active = 1 AND (s.group_id = g.id OR s.id IN (SELECT student_id FROM student_groups sg WHERE sg.group_id = g.id))) as student_count,
+           (SELECT COUNT(*) FROM lessons l WHERE l.group_id = g.id AND datetime(l.occurred_at) >= datetime(@from) AND datetime(l.occurred_at) < datetime(@to) AND l.slot_time = gs.time) > 0 as marked_today,
            -- The lesson number actually recorded for THIS slot today. Without it
            -- every slot of a group would display the same "next" number.
-           (SELECT MAX(l.lesson_number) FROM lessons l WHERE l.group_id = g.id AND date(l.occurred_at) = date('now') AND l.slot_time = gs.time) as slot_lesson_number,
-           (SELECT COUNT(*) FROM lesson_cancellations c WHERE c.group_id = g.id AND c.date = date('now') AND (c.slot_time IS NULL OR c.slot_time = gs.time)) > 0 as cancelled_today,
-           (SELECT c.reason FROM lesson_cancellations c WHERE c.group_id = g.id AND c.date = date('now') AND (c.slot_time IS NULL OR c.slot_time = gs.time) LIMIT 1) as cancel_reason,
+           (SELECT MAX(l.lesson_number) FROM lessons l WHERE l.group_id = g.id AND datetime(l.occurred_at) >= datetime(@from) AND datetime(l.occurred_at) < datetime(@to) AND l.slot_time = gs.time) as slot_lesson_number,
+           (SELECT COUNT(*) FROM lesson_cancellations c WHERE c.group_id = g.id AND c.date = @today AND (c.slot_time IS NULL OR c.slot_time = gs.time)) > 0 as cancelled_today,
+           (SELECT c.reason FROM lesson_cancellations c WHERE c.group_id = g.id AND c.date = @today AND (c.slot_time IS NULL OR c.slot_time = gs.time) LIMIT 1) as cancel_reason,
            c.name as coach_name
     FROM group_schedules gs
     JOIN groups g ON gs.group_id = g.id
     LEFT JOIN coaches c ON g.coach_id = c.id
     ORDER BY gs.day_of_week, gs.time
-  `).all();
+  `).all({ from: dayFrom, to: dayTo, today });
 
   res.json({
     total_students: totalStudents,
@@ -143,7 +146,7 @@ r.get('/finance', (req, res) => {
   };
   const feeSum = (rows) => rows.reduce((s, r) => s + (r.monthly_fee || 0), 0);
 
-  const active = all(`SELECT s.id, s.name, s.surname, s.monthly_fee, s.lessons_since_payment, s.suspended_until_lesson,
+  const active = all(`SELECT s.id, s.name, s.surname, s.monthly_fee, s.lessons_since_payment, s.suspended_until_lesson, s.lessons_per_cycle,
       g.current_lesson_number FROM students s LEFT JOIN groups g ON g.id = s.group_id WHERE s.active = 1`);
   const withFee = active.filter(s => s.monthly_fee > 0);
   const expectedMonthly = feeSum(withFee);
@@ -158,12 +161,12 @@ r.get('/finance', (req, res) => {
       AND (active = 1 OR (deactivated_at IS NOT NULL AND datetime(deactivated_at) >= datetime('now', 'start of month', '-1 months')))`).c;
 
   const debtors = withFee
-    .map(s => ({ id: s.id, name: s.name, surname: s.surname, months: Math.floor(s.lessons_since_payment / cycle), lessons: s.lessons_since_payment, fee: s.monthly_fee }))
+    .map(s => ({ id: s.id, name: s.name, surname: s.surname, months: Math.floor(s.lessons_since_payment / db.cycleFor(s)), lessons: s.lessons_since_payment, fee: s.monthly_fee }))
     .filter(s => s.months > 0)
     .map(s => ({ ...s, owed: s.months * s.fee }))
     .sort((a, b) => b.owed - a.owed);
 
-  const dueSoon = withFee.filter(s => s.lessons_since_payment >= cycle - 2 && s.lessons_since_payment < cycle);
+  const dueSoon = withFee.filter(s => { const c = db.cycleFor(s); return s.lessons_since_payment >= c - 2 && s.lessons_since_payment < c; });
   const paused = active.filter(s => s.suspended_until_lesson != null && s.current_lesson_number != null && s.current_lesson_number < s.suspended_until_lesson);
 
   const recentPays = all(`SELECT lessons_late FROM payments WHERE lessons_late IS NOT NULL AND datetime(confirmed_at) >= datetime('now', '-90 days')`);

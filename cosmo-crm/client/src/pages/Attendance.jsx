@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { FiCheck, FiClock, FiAlertCircle, FiSlash } from 'react-icons/fi';
+import { FiCheck, FiClock, FiAlertCircle, FiSlash, FiPause, FiTrash2 } from 'react-icons/fi';
 import api from '../api';
 import { t, formatDate } from '../i18n';
 import MonthCalendar, { todayLocal } from '../components/MonthCalendar';
@@ -240,6 +240,77 @@ function GroupMonth() {
   );
 }
 
+// Academy-wide pauses (holidays, breaks): every lesson of every group stops
+// between two dates. Nothing is recorded or counted on those days.
+function Pauses() {
+  const [list, setList] = useState(null);
+  const [form, setForm] = useState({ start_date: todayLocal(), end_date: todayLocal(), reason: '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () => api.getPauses().then(setList).catch(() => setList([]));
+  useEffect(() => { load(); }, []);
+
+  const add = async (e) => {
+    e.preventDefault(); setError(''); setBusy(true);
+    try { await api.createPause(form); setForm(f => ({ ...f, reason: '' })); load(); }
+    catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+  const remove = async (p) => {
+    if (!window.confirm(`${t('pause.removeConfirm')} ${formatDate(p.start_date)} – ${formatDate(p.end_date)}?`)) return;
+    await api.deletePause(p.id); load();
+  };
+  const today = todayLocal();
+  const status = (p) => p.end_date < today ? ['slate', t('pause.past')] : p.start_date > today ? ['blue', t('pause.upcoming')] : ['amber', t('pause.active')];
+
+  return (
+    <div className="dash-grid" style={{ alignItems: 'start' }}>
+      <div className="card">
+        <div className="card-header"><h2>{t('pause.list')}</h2></div>
+        {!list ? <div className="card-body">{t('ui.loading')}</div>
+          : list.length === 0 ? <div className="card-body" style={{ color: 'var(--slate-400)' }}>{t('pause.none')}</div>
+          : (
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>#</th><th>{t('pause.from')}</th><th>{t('pause.to')}</th><th>{t('pause.reason')}</th><th></th><th></th></tr></thead>
+                <tbody>
+                  {list.map((p, i) => {
+                    const [tone, label] = status(p);
+                    return (
+                      <tr key={p.id}>
+                        <td style={{ color: 'var(--slate-400)' }}>{i + 1}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDate(p.start_date)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDate(p.end_date)}</td>
+                        <td>{p.reason || '—'}</td>
+                        <td><span className={`badge ${tone}`}>{label}</span></td>
+                        <td><button className="btn btn-sm btn-outline btn-icon" style={{ color: 'var(--red)' }} title={t('pause.remove')} onClick={() => remove(p)}><FiTrash2 /></button></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </div>
+      <form className="card" onSubmit={add}>
+        <div className="card-header"><h2><FiPause style={{ verticalAlign: '-2px', marginRight: 6 }} />{t('pause.new')}</h2></div>
+        <div className="card-body">
+          <p style={{ fontSize: '0.82rem', color: 'var(--slate-500)', marginTop: 0 }}>{t('pause.hint')}</p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0 12px' }}>
+            <div className="form-group"><label>{t('pause.from')}</label><input className="form-input" style={{ width: '100%', minWidth: 0 }} type="date" required value={form.start_date} onChange={e => setForm(f => ({ ...f, start_date: e.target.value, end_date: f.end_date < e.target.value ? e.target.value : f.end_date }))} /></div>
+            <div className="form-group"><label>{t('pause.to')}</label><input className="form-input" style={{ width: '100%', minWidth: 0 }} type="date" required min={form.start_date} value={form.end_date} onChange={e => setForm(f => ({ ...f, end_date: e.target.value }))} /></div>
+          </div>
+          <div className="form-group"><label>{t('pause.reason')}</label><input className="form-input" value={form.reason} maxLength={200} placeholder={t('pause.reasonPh')} onChange={e => setForm(f => ({ ...f, reason: e.target.value }))} /></div>
+          {error && <p style={{ color: 'var(--red)', fontSize: '0.84rem' }}>{error}</p>}
+          <div className="form-actions" style={{ marginBottom: 0 }}>
+            <button className="btn btn-primary" disabled={busy}><FiPause /> {busy ? '…' : t('pause.add')}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export default function Attendance() {
   const [params] = useSearchParams();
   const [view, setView] = useState('day');
@@ -250,8 +321,9 @@ export default function Attendance() {
         <div style={{ display: 'flex', gap: 6, marginBottom: '1rem' }}>
           <button className={`btn btn-sm ${view === 'day' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setView('day')}>{t('att.byDay')}</button>
           <button className={`btn btn-sm ${view === 'group' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setView('group')}>{t('att.byGroup')}</button>
+          <button className={`btn btn-sm ${view === 'pause' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setView('pause')}><FiPause /> {t('pause.tab')}</button>
         </div>
-        {view === 'day' ? <ByDay initialDate={params.get('date')} /> : <GroupMonth />}
+        {view === 'day' ? <ByDay initialDate={params.get('date')} /> : view === 'group' ? <GroupMonth /> : <Pauses />}
       </div>
     </>
   );

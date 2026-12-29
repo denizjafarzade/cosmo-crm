@@ -103,6 +103,9 @@ const api = {
   studentAbsenceOptions: (id) => request(`/attendance/student/${id}`),
   setStudentAbsence: (id, data) => request(`/attendance/student/${id}`, { method: 'POST', body: data }),
   getFinance: () => request('/reports/finance'),
+  getPauses: () => request('/pauses'),
+  createPause: (data) => request('/pauses', { method: 'POST', body: data }),
+  deletePause: (id) => request(`/pauses/${id}`, { method: 'DELETE' }),
 
   // Homeworks — each group owns its own queue now, built on the group's own page.
   getGroupHomeworks: (groupId) => request(`/homeworks/group/${groupId}`),

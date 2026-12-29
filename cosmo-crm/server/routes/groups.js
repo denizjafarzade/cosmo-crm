@@ -4,7 +4,7 @@ const r = Router();
 
 r.get('/', (req, res) => {
   const groups = db.prepare(`SELECT g.*, c.name as coach_name,
-    (SELECT COUNT(*) FROM students s WHERE s.group_id = g.id AND s.active = 1) as student_count
+    (SELECT COUNT(*) FROM students s WHERE s.active = 1 AND (s.group_id = g.id OR s.id IN (SELECT student_id FROM student_groups sg WHERE sg.group_id = g.id))) as student_count
     FROM groups g LEFT JOIN coaches c ON g.coach_id = c.id ORDER BY g.name`).all();
   // Attach each group's weekly slots so the enrolment dialog can match them
   // against an applicant's preferred times.
@@ -24,11 +24,12 @@ r.get('/:id', (req, res) => {
   group.students = db.prepare(`
     SELECT s.*,
       l.absent AS current_lesson_absent,
-      l.is_excused AS current_lesson_excused
+      l.is_excused AS current_lesson_excused,
+      CASE WHEN s.group_id = ? THEN 0 ELSE 1 END AS extra_member
     FROM students s
-    LEFT JOIN lessons l ON l.student_id = s.id AND l.group_id = s.group_id AND l.lesson_number = ?
-    WHERE s.group_id = ? AND s.active = 1 ORDER BY s.name
-  `).all(group.current_lesson_number, req.params.id);
+    LEFT JOIN lessons l ON l.student_id = s.id AND l.group_id = ? AND l.lesson_number = ?
+    WHERE s.active = 1 AND ${db.IN_GROUP} ORDER BY s.name
+  `).all(group.id, group.id, group.current_lesson_number, group.id, group.id);
   group.schedules = db.prepare('SELECT * FROM group_schedules WHERE group_id = ? ORDER BY day_of_week, time').all(req.params.id);
   // This group's own homework queue (each group has its own, numbered from 1).
   const ownHw = db.prepare('SELECT * FROM homeworks WHERE group_id = ? ORDER BY homework_number').all(req.params.id);
@@ -51,6 +52,7 @@ r.post('/', (req, res) => {
   if (!name) return res.status(400).json({ error: 'Name required' });
   const result = db.prepare(`INSERT INTO groups (name, whatsapp_group_id, whatsapp_group_name, coach_id, auto_increment_lessons, reminder_minutes_before, reminder_target, lesson_duration_minutes)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(name, whatsapp_group_id || '', whatsapp_group_name || '', coach_id || null, auto_increment_lessons ? 1 : 0, reminder_minutes_before || 60, reminder_target || 'group', parseInt(lesson_duration_minutes) || 60);
+  db.applyPausesToGroup(result.lastInsertRowid);
   res.status(201).json({ id: result.lastInsertRowid });
 });
 
@@ -107,7 +109,7 @@ r.post('/:id/lesson-done', (req, res) => {
 
   const newLesson = group.current_lesson_number + 1;
   const now = new Date().toISOString();
-  const students = db.prepare('SELECT * FROM students WHERE group_id = ? AND active = 1').all(groupId);
+  const students = db.groupMembers(groupId);
 
   db.transaction(() => {
     db.prepare('UPDATE groups SET current_lesson_number = ?, updated_at = datetime(\'now\') WHERE id = ?').run(newLesson, groupId);
@@ -118,10 +120,7 @@ r.post('/:id/lesson-done', (req, res) => {
       const excused = absent || suspended;
       stmtLesson.run(groupId, s.id, newLesson, now, excused ? 1 : 0, excused ? 0 : 1, absent || suspended ? 1 : 0);
     }
-    for (const s of students) db.recomputeLessonsSincePayment(s.id);
-    const cycleLessons = parseInt(db.prepare("SELECT value FROM settings WHERE key = 'payment_cycle_lessons'").get()?.value || '8', 10);
-    db.prepare(`UPDATE students SET payment_status = 'due' WHERE group_id = ? AND active = 1 AND payment_status = 'paid' AND lessons_since_payment >= ?`)
-      .run(groupId, cycleLessons);
+    for (const s of students) { db.recomputeLessonsSincePayment(s.id); db.syncPaymentStatus(s.id); }
   })();
 
   const { sendHomeworkForLesson, checkPaymentForGroup } = require('../services/scheduler');
@@ -145,13 +144,16 @@ r.post('/:id/attendance', (req, res) => {
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   if (!group) return res.status(404).json({ error: 'Group not found' });
 
-  const students = db.prepare('SELECT * FROM students WHERE group_id = ? AND active = 1').all(groupId);
-  const cycle = parseInt(db.prepare("SELECT value FROM settings WHERE key = 'payment_cycle_lessons'").get()?.value || '8', 10);
+  const students = db.groupMembers(groupId);
 
   // A slot is its own lesson: match today's lesson for THIS slot_time only.
-  const todayRow = slotTime
-    ? db.prepare("SELECT MAX(lesson_number) AS ln, COUNT(*) AS c FROM lessons WHERE group_id = ? AND date(occurred_at) = date('now') AND slot_time = ?").get(groupId, slotTime)
-    : db.prepare("SELECT MAX(lesson_number) AS ln, COUNT(*) AS c FROM lessons WHERE group_id = ? AND date(occurred_at) = date('now') AND slot_time IS NULL").get(groupId);
+  // "Today" is the academy's day (Baku), not the server's UTC date.
+  const att = require('../services/attendance');
+  const today = att.localDate();
+  const from = att.zonedToUtc(today).toISOString(), to = att.zonedToUtc(att.addDays(today, 1)).toISOString();
+  const todayRow = db.prepare(`SELECT MAX(lesson_number) AS ln, COUNT(*) AS c FROM lessons WHERE group_id = ?
+      AND datetime(occurred_at) >= datetime(?) AND datetime(occurred_at) < datetime(?) AND ${slotTime ? 'slot_time = ?' : 'slot_time IS NULL'}`)
+    .get(groupId, from, to, ...(slotTime ? [slotTime] : []));
   const alreadyToday = todayRow && todayRow.c > 0;
   let lessonNumber;
   let created = false;
@@ -196,9 +198,7 @@ r.post('/:id/attendance', (req, res) => {
 
     // Derive each counter from the lesson rows rather than incrementing, so
     // re-confirming or editing this lesson can never inflate the count.
-    for (const s of students) db.recomputeLessonsSincePayment(s.id);
-
-    db.prepare("UPDATE students SET payment_status = 'due' WHERE group_id = ? AND active = 1 AND payment_status = 'paid' AND lessons_since_payment >= ?").run(groupId, cycle);
+    for (const s of students) { db.recomputeLessonsSincePayment(s.id); db.syncPaymentStatus(s.id); }
   });
   run();
 

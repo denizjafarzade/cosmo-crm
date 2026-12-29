@@ -17,7 +17,7 @@ const levelLabel = (level) => t(`lvl.${level}`) || level;
 // tournaments, so the list is ordered low to high with an empty "none" option.
 const CHESS_CATEGORIES = ['iii', 'ii', 'i', 'candidate', 'master', 'im', 'gm'];
 const categoryLabel = (cat) => t(`cat.${cat}`) || cat;
-const EMPTY = { name: '', surname: '', whatsapp_number: '', parent_whatsapp: '', level: 'beginner', fide_rating: '', coach_id: '', group_id: '', notes: '', birth_date: '', sector: '', chess_platform: '', chess_username: '', monthly_fee: '', chess_category: '' };
+const EMPTY = { name: '', surname: '', whatsapp_number: '', parent_whatsapp: '', level: 'beginner', fide_rating: '', coach_id: '', group_id: '', notes: '', birth_date: '', sector: '', chess_platform: '', chess_username: '', monthly_fee: '', chess_category: '', lessons_per_cycle: '', extra_group_ids: [] };
 const SECTORS = () => ({ az: t('sec.az'), ru: t('sec.ru'), en: t('sec.en'), tr: t('sec.tr') });
 // Lessons per payment cycle; replaced by the value in Settings once loaded.
 let PAYMENT_CYCLE = 8;
@@ -25,8 +25,12 @@ let PAYMENT_CYCLE = 8;
 // How far past the payment cycle a student is, and how severe that is.
 //  - overdue > 4 with no recorded reason -> red (offer to remove from the list)
 //  - overdue > 0 -> orange
+// A student's own cycle (4 for once a week) or the academy's.
+const cycleOf = (s) => (s && s.lessons_per_cycle > 0 ? s.lessons_per_cycle : PAYMENT_CYCLE);
+const idList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map(Number).filter(Boolean);
+
 function paymentSeverity(s) {
-  const over = (s.lessons_since_payment || 0) - PAYMENT_CYCLE;
+  const over = (s.lessons_since_payment || 0) - cycleOf(s);
   if (over <= 0) return { level: 'ok', over: 0 };
   const hasReason = !!(s.payment_excuse_reason && s.payment_excuse_reason.trim());
   if (over > 4 && !hasReason) return { level: 'critical', over, hasReason };
@@ -96,7 +100,7 @@ export default function Students() {
   }, []);
 
   const openAdd = () => { setForm(EMPTY); setEditId(null); setModal('add'); };
-  const openEdit = (s) => { setForm({ name: s.name, surname: s.surname, whatsapp_number: s.whatsapp_number || '', parent_whatsapp: s.parent_whatsapp || '', level: s.level, fide_rating: s.fide_rating ?? '', coach_id: s.coach_id || '', group_id: s.group_id || '', notes: s.notes || '', birth_date: s.birth_date || '', sector: s.sector || '', chess_platform: s.chess_platform || '', chess_username: s.chess_username || '', monthly_fee: s.monthly_fee ?? '', chess_category: s.chess_category || '' }); setEditId(s.id); setModal('edit'); };
+  const openEdit = (s) => { setForm({ name: s.name, surname: s.surname, whatsapp_number: s.whatsapp_number || '', parent_whatsapp: s.parent_whatsapp || '', level: s.level, fide_rating: s.fide_rating ?? '', coach_id: s.coach_id || '', group_id: s.group_id || '', notes: s.notes || '', birth_date: s.birth_date || '', sector: s.sector || '', chess_platform: s.chess_platform || '', chess_username: s.chess_username || '', monthly_fee: s.monthly_fee ?? '', chess_category: s.chess_category || '', lessons_per_cycle: s.lessons_per_cycle ? String(s.lessons_per_cycle) : '', extra_group_ids: idList(s.extra_group_ids) }); setEditId(s.id); setModal('edit'); };
   // Pre-fill with what this student is on record to pay, so staff don't have
   // to remember or retype it every cycle — still editable if it's different this time.
   const openPay = (s) => { setEditId(s.id); setPayForm({ amount: s.monthly_fee ?? '', notes: '' }); setModal('pay'); };
@@ -114,6 +118,8 @@ export default function Students() {
       group_id: form.group_id || null,
       fide_rating: form.fide_rating === '' ? null : Number(form.fide_rating),
       monthly_fee: form.monthly_fee === '' ? null : Number(form.monthly_fee),
+      lessons_per_cycle: form.lessons_per_cycle === '' ? null : Number(form.lessons_per_cycle),
+      extra_group_ids: form.extra_group_ids.filter(id => String(id) !== String(form.group_id)),
     };
     try {
       if (editId) await api.updateStudent(editId, data);
@@ -329,6 +335,8 @@ export default function Students() {
                           <strong>{s.name} {s.surname}</strong>
                         </button>
                         <br /><span style={{ fontSize: '0.75rem', color: 'var(--slate-400)' }}>{s.whatsapp_number}</span>
+                        {s.extra_group_names && <><br /><span className="badge primary" style={{ marginTop: 3 }} title={t('students.extraGroups')}>+ {s.extra_group_names}</span></>}
+                        {s.lessons_per_cycle > 0 && <><br /><span className="badge slate" style={{ marginTop: 3 }}>{s.lessons_per_cycle} {t('students.lessonsPerMonthShort')}</span></>}
                       </td>
                       <td>
                         <span className="badge blue">{levelLabel(s.level)}</span>
@@ -361,7 +369,7 @@ export default function Students() {
                           <button className="btn btn-sm btn-outline btn-icon" title={t('students.decLesson')}
                             disabled={adjustingId === s.id || s.lessons_since_payment <= 0}
                             onClick={() => adjustLessons(s, -1)}>−</button>
-                          <strong style={{ minWidth: 18, textAlign: 'center' }}>{s.lessons_since_payment}</strong>
+                          <strong style={{ minWidth: 18, textAlign: 'center' }}>{s.lessons_since_payment}<span style={{ fontWeight: 400, color: 'var(--slate-400)', fontSize: '0.72rem' }}>/{cycleOf(s)}</span></strong>
                           <button className="btn btn-sm btn-outline btn-icon" title={t('students.incLesson')}
                             disabled={adjustingId === s.id}
                             onClick={() => adjustLessons(s, 1)}>+</button>
@@ -415,6 +423,35 @@ export default function Students() {
                 <div className="form-row">
                   <div className="form-group"><label>{t('ui.level')}</label><select className="form-input" value={form.level} onChange={e => setForm(f => ({ ...f, level: e.target.value }))}>{LEVELS.map(l => <option key={l} value={l}>{levelLabel(l)}</option>)}</select></div>
                   <div className="form-group"><label>{t('ui.group')}</label><select className="form-input" value={form.group_id} onChange={e => setForm(f => ({ ...f, group_id: e.target.value }))}><option value="">{t('ui.none')}</option>{groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></div>
+                </div>
+                {groups.filter(g => String(g.id) !== String(form.group_id)).length > 0 && (
+                  <div className="form-group">
+                    <label>{t('students.extraGroups')}</label>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {groups.filter(g => String(g.id) !== String(form.group_id)).map(g => {
+                        const on = form.extra_group_ids.map(String).includes(String(g.id));
+                        return (
+                          <button type="button" key={g.id} className={`btn btn-sm ${on ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => setForm(f => ({ ...f, extra_group_ids: on ? f.extra_group_ids.filter(x => String(x) !== String(g.id)) : [...f.extra_group_ids, g.id] }))}>
+                            {on ? '✓ ' : ''}{g.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--slate-400)' }}>{t('students.extraGroupsHint')}</span>
+                  </div>
+                )}
+                <div className="form-group">
+                  <label>{t('students.lessonsPerWeek')}</label>
+                  <select className="form-input" value={form.lessons_per_cycle} onChange={e => setForm(f => ({ ...f, lessons_per_cycle: e.target.value }))}>
+                    <option value="">{t('students.perWeekDefault')} — {PAYMENT_CYCLE} {t('students.lessonsPerMonthShort')}</option>
+                    <option value={String(Math.max(1, Math.round(PAYMENT_CYCLE / 2)))}>{t('students.perWeekOnce')} — {Math.max(1, Math.round(PAYMENT_CYCLE / 2))} {t('students.lessonsPerMonthShort')}</option>
+                    <option value={String(Math.round(PAYMENT_CYCLE * 1.5))}>{t('students.perWeekThree')} — {Math.round(PAYMENT_CYCLE * 1.5)} {t('students.lessonsPerMonthShort')}</option>
+                    {form.lessons_per_cycle && ![String(Math.max(1, Math.round(PAYMENT_CYCLE / 2))), String(Math.round(PAYMENT_CYCLE * 1.5))].includes(form.lessons_per_cycle) && (
+                      <option value={form.lessons_per_cycle}>{form.lessons_per_cycle} {t('students.lessonsPerMonthShort')}</option>
+                    )}
+                  </select>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--slate-400)' }}>{t('students.lessonsPerWeekHint')}</span>
                 </div>
                 <div className="form-group">
                   <label>{t('students.monthlyFee')}{!editId && ' *'}</label>

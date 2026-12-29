@@ -270,6 +270,16 @@ const EN = {
   'fin.revenueChart': 'Income, last 6 months', 'fin.allTime': 'All time', 'fin.stoppedList': 'Stopped (this + last month)',
   'fin.noneStopped': 'Nobody stopped in the last two months.', 'fin.topDebtors': 'Biggest debts', 'fin.noDebt': 'Nobody owes a full month.',
   'fin.lessonsCalendar': 'Lessons calendar',
+  'fin.stoppedThis': 'Stopped this month',
+  'students.extraGroups': 'Also attends groups', 'students.extraGroupsHint': 'For a student who comes to another group on other days. Lessons in every group count toward the same payment.',
+  'students.lessonsPerWeek': 'Lessons per week', 'students.lessonsPerWeekHint': 'Sets how many lessons one monthly payment covers.',
+  'students.perWeekDefault': '2 times a week', 'students.perWeekOnce': 'Once a week', 'students.perWeekThree': '3 times a week',
+  'students.lessonsPerMonthShort': 'lessons / month',
+  'pause.tab': 'Pause lessons', 'pause.list': 'Pauses', 'pause.none': 'No pauses yet.', 'pause.new': 'New pause',
+  'pause.hint': 'All lessons of all groups stop between these dates (both included). No lessons are recorded or counted toward payment, and no reminders are sent for them.',
+  'pause.from': 'From', 'pause.to': 'To', 'pause.reason': 'Reason', 'pause.reasonPh': 'e.g. New Year holidays', 'pause.add': 'Pause lessons',
+  'pause.remove': 'Remove pause', 'pause.removeConfirm': 'Remove the pause and resume lessons for', 'pause.past': 'Finished', 'pause.upcoming': 'Upcoming', 'pause.active': 'Active now',
+
 
   'late3.hint': 'Students who paid 3 or more lessons late, 3 or more months in a row. One month is one payment cycle. Paying a month on time takes them off this list.',
   'late3.empty': 'No student has been late 3 months in a row.',
@@ -688,6 +698,16 @@ const RU = {
   'fin.revenueChart': 'Доход за 6 месяцев', 'fin.allTime': 'За всё время', 'fin.stoppedList': 'Ушли (этот + прошлый месяц)',
   'fin.noneStopped': 'За два месяца никто не ушёл.', 'fin.topDebtors': 'Крупнейшие долги', 'fin.noDebt': 'Никто не должен за полный месяц.',
   'fin.lessonsCalendar': 'Календарь уроков',
+  'fin.stoppedThis': 'Ушли в этом месяце',
+  'students.extraGroups': 'Также ходит в группы', 'students.extraGroupsHint': 'Для ученика, который в другие дни ходит в другую группу. Уроки во всех группах идут в одну оплату.',
+  'students.lessonsPerWeek': 'Уроков в неделю', 'students.lessonsPerWeekHint': 'Определяет, сколько уроков покрывает одна месячная оплата.',
+  'students.perWeekDefault': '2 раза в неделю', 'students.perWeekOnce': '1 раз в неделю', 'students.perWeekThree': '3 раза в неделю',
+  'students.lessonsPerMonthShort': 'уроков / мес',
+  'pause.tab': 'Пауза уроков', 'pause.list': 'Паузы', 'pause.none': 'Пауз пока нет.', 'pause.new': 'Новая пауза',
+  'pause.hint': 'Все уроки всех групп останавливаются между этими датами (включительно). Уроки не записываются, не идут в оплату, напоминания не отправляются.',
+  'pause.from': 'С', 'pause.to': 'По', 'pause.reason': 'Причина', 'pause.reasonPh': 'напр. Новогодние каникулы', 'pause.add': 'Поставить на паузу',
+  'pause.remove': 'Убрать паузу', 'pause.removeConfirm': 'Убрать паузу и вернуть уроки за', 'pause.past': 'Завершена', 'pause.upcoming': 'Предстоит', 'pause.active': 'Идёт сейчас',
+
 
   'late3.hint': 'Ученики, которые 3 и более месяцев подряд платили с опозданием на 3 и более уроков. Один месяц — это один цикл оплаты. Оплата вовремя убирает ученика из списка.',
   'late3.empty': 'Нет учеников, опаздывающих с оплатой 3 месяца подряд.',

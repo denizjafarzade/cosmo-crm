@@ -91,7 +91,7 @@ function getDay(date) {
   const cancels = db.prepare('SELECT * FROM lesson_cancellations WHERE date = ?').all(date);
   // Only students who had joined by the end of that day belong to its lessons.
   const dayEnd = zonedToUtc(addDays(date, 1)).toISOString();
-  const studentsOf = db.prepare('SELECT id, name, surname, suspended_until_lesson FROM students WHERE group_id = ? AND active = 1 AND datetime(created_at) < datetime(?) ORDER BY name, surname');
+  const studentsOf = { all: (gid, before) => db.groupMembers(gid, 'AND datetime(s.created_at) < datetime(?)', before) };
 
   // Recorded lessons keyed by group + lesson number.
   const recorded = new Map();
@@ -154,7 +154,7 @@ function setSlot({ group_id, date, slot_time, lesson_number, marks, createIfMiss
   for (const [, st] of entries) if (!STATES.has(st)) throw httpError(400, `Unknown state "${st}"`);
   // Only this group's students can be marked (former members keep the rows
   // they already have, which the update below handles).
-  const members = new Set(db.prepare('SELECT id FROM students WHERE group_id = ?').all(groupId).map(r => r.id));
+  const members = new Set(db.prepare(`SELECT s.id FROM students s WHERE ${db.IN_GROUP}`).all(groupId, groupId).map(r => r.id));
 
   const rows = lessonRowsOn(date, groupId).filter(r =>
     lesson_number != null ? r.lesson_number === Number(lesson_number) : r.slot_time === (slot_time || null));
@@ -210,8 +210,7 @@ function recordLesson(group, { occurredAt, slotTime, date, marks = new Map() }) 
   const lessonNumber = group.current_lesson_number + 1;
   const planned = db.plannedAbsences(group.id, date || localDate(occurredAt), slotTime);
   // A lesson recorded late (for a past date) leaves out students who joined after it.
-  const students = db.prepare('SELECT * FROM students WHERE group_id = ? AND active = 1 AND datetime(created_at) <= datetime(?)')
-    .all(group.id, occurredAt);
+  const students = db.groupMembers(group.id, 'AND datetime(s.created_at) <= datetime(?)', occurredAt);
   db.transaction(() => {
     db.prepare("UPDATE groups SET current_lesson_number = ?, updated_at = datetime('now') WHERE id = ?").run(lessonNumber, group.id);
     const ins = db.prepare('INSERT INTO lessons (group_id, student_id, lesson_number, occurred_at, is_excused, counts_toward_payment, absent, slot_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
@@ -257,7 +256,10 @@ function studentOptions(studentId) {
     .map(l => ({ row_id: l.id, group_id: l.group_id, group_name: l.group_name, lesson_number: l.lesson_number,
       date: localDate(l.occurred_at), time: l.slot_time || localParts(l.occurred_at).time, state: stateOf(l) }));
 
-  const schedule = s.group_id ? db.prepare('SELECT day_of_week, time FROM group_schedules WHERE group_id = ? ORDER BY time').all(s.group_id) : [];
+  // Their main group and any extra group they also attend.
+  const groupIds = [s.group_id, ...db.extraGroupIds(s.id)].filter(Boolean);
+  const schedule = groupIds.length ? db.prepare(`SELECT gs.group_id, gs.day_of_week, gs.time, g.name AS group_name FROM group_schedules gs
+    JOIN groups g ON g.id = gs.group_id WHERE gs.group_id IN (${groupIds.map(() => '?').join(',')}) ORDER BY gs.time`).all(...groupIds) : [];
   const today = localDate();
   const upcoming = [];
   // The next 60 days of this student's timetable, for the calendar and "next lesson".
@@ -265,10 +267,10 @@ function studentOptions(studentId) {
     const date = addDays(today, i);
     for (const sl of schedule.filter(x => x.day_of_week === dayOfWeek(date))) {
       if (zonedToUtc(date, sl.time) <= new Date()) continue;
-      const cancelled = db.prepare('SELECT 1 FROM lesson_cancellations WHERE group_id = ? AND date = ? AND (slot_time IS NULL OR slot_time = ?)').get(s.group_id, date, sl.time);
+      const cancelled = db.prepare('SELECT 1 FROM lesson_cancellations WHERE group_id = ? AND date = ? AND (slot_time IS NULL OR slot_time = ?)').get(sl.group_id, date, sl.time);
       if (cancelled) continue;
-      const planned = db.plannedAbsences(s.group_id, date, sl.time);
-      upcoming.push({ group_id: s.group_id, date, time: sl.time,
+      const planned = db.plannedAbsences(sl.group_id, date, sl.time);
+      upcoming.push({ group_id: sl.group_id, group_name: sl.group_name, date, time: sl.time,
         state: planned.has(s.id) ? (planned.get(s.id) ? 'excused' : 'unexcused') : 'present' });
     }
   }
@@ -333,7 +335,7 @@ function groupMatrix(groupId, month) {
     if (!lessons.has(r.lesson_number)) lessons.set(r.lesson_number, { lesson_number: r.lesson_number, date: localDate(r.occurred_at), time: r.slot_time || localParts(r.occurred_at).time });
   }
   const students = new Map();
-  for (const s of db.prepare('SELECT id, name, surname FROM students WHERE group_id = ? AND active = 1').all(groupId)) students.set(s.id, { ...s, cells: {} });
+  for (const s of db.groupMembers(groupId)) students.set(s.id, { id: s.id, name: s.name, surname: s.surname, cells: {} });
   for (const r of rows) {
     if (!students.has(r.student_id)) students.set(r.student_id, { id: r.student_id, name: r.name, surname: r.surname, left: true, cells: {} });
     students.get(r.student_id).cells[r.lesson_number] = { row_id: r.id, state: stateOf(r) };

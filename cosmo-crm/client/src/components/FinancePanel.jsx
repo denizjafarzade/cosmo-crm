@@ -122,8 +122,8 @@ export default function FinancePanel() {
           sub={f.collection_rate != null ? `${f.collection_rate}% ${t('fin.collected')}` : t('fin.noFees')} />
         <Kpi tone="red" icon={<FiAlertCircle />} label={t('fin.outstanding')} value={azn(f.outstanding.total)}
           sub={`${f.outstanding.students} ${t('fin.studentsOwe')}`} />
-        <Kpi tone="red" icon={<FiUserMinus />} label={t('fin.stoppedLast')} value={f.stopped.last_month.count}
-          sub={`−${azn(f.stopped.last_month.lost_monthly)} ${t('fin.perMonth')} · ${t('fin.thisMonth')}: ${f.stopped.this_month.count}`} />
+        <Kpi tone="red" icon={<FiUserMinus />} label={t('fin.stoppedThis')} value={f.stopped.this_month.count}
+          sub={`−${azn(f.stopped.this_month.lost_monthly)} ${t('fin.perMonth')} · ${t('fin.lastMonthShort')}: ${f.stopped.last_month.count} (−${azn(f.stopped.last_month.lost_monthly)})`} />
         <Kpi tone="green" icon={<FiUserPlus />} label={t('fin.joinedThis')} value={f.joined.this_month.count}
           sub={`+${azn(f.joined.this_month.gained_monthly)} ${t('fin.perMonth')} · ${t('fin.lastMonthShort')}: ${f.joined.last_month.count}`} />
         <Kpi tone={net >= 0 ? 'green' : 'red'} icon={net >= 0 ? <FiTrendingUp /> : <FiTrendingDown />} label={t('fin.netChange')}

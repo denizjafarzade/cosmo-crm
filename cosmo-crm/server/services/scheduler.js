@@ -238,7 +238,7 @@ function checkPaymentReminders() {
 
   // Mark students as 'due' if they reached the cycle but are still 'paid'
   db.prepare(`UPDATE students SET payment_status = 'due', updated_at = datetime('now')
-    WHERE active = 1 AND payment_status = 'paid' AND lessons_since_payment >= ?`).run(cycle);
+    WHERE active = 1 AND payment_status = 'paid' AND lessons_since_payment >= COALESCE(lessons_per_cycle, ?)`).run(cycle);
 
   // Check delayed students — if delay period expired, set back to 'due' and send reminder
   const delayedExpired = db.prepare(`SELECT s.*, g.whatsapp_group_id, g.name as group_name
@@ -252,7 +252,7 @@ function checkPaymentReminders() {
   // All students who need attention (due or overdue, NOT delayed)
   const dueStudents = db.prepare(`SELECT s.*, g.whatsapp_group_id, g.name as group_name
     FROM students s LEFT JOIN groups g ON s.group_id = g.id
-    WHERE s.active = 1 AND s.lessons_since_payment >= ? AND s.payment_status IN ('due', 'overdue')`).all(cycle);
+    WHERE s.active = 1 AND s.lessons_since_payment >= COALESCE(s.lessons_per_cycle, ?) AND s.payment_status IN ('due', 'overdue')`).all(cycle);
 
   for (const student of dueStudents) {
     const lastReminder = db.prepare('SELECT * FROM payment_reminders WHERE student_id = ? ORDER BY sent_at DESC LIMIT 1').get(student.id);
@@ -289,13 +289,13 @@ async function checkOverdueWarnings() {
   const rows = db.prepare(`
     SELECT * FROM students
     WHERE active = 1
-      AND lessons_since_payment > ?
+      AND lessons_since_payment > COALESCE(lessons_per_cycle, ?) + ?
       AND (payment_excuse_reason IS NULL OR payment_excuse_reason = '')
-  `).all(cycle + OVERDUE_WARN_AT);
+  `).all(cycle, OVERDUE_WARN_AT);
 
   for (const s of rows) {
     if (s.overdue_warned_at_lessons === s.lessons_since_payment) continue;
-    const over = s.lessons_since_payment - cycle;
+    const over = s.lessons_since_payment - db.cycleFor(s);
     const message =
       `⚠️ ${s.name} ${s.surname} — ödəniş gecikir\n\n` +
       `Ödənişsiz keçilən dərs sayı: ${over}.\n` +
@@ -318,13 +318,14 @@ async function checkOverdueWarnings() {
 
 // Called immediately after lesson-done
 function checkPaymentForGroup(groupId) {
-  const cycle = parseInt(getSetting('payment_cycle_lessons') || '8', 10);
-
+  // Everyone who attends this group, including students whose main group is
+  // another one; each with their own cycle (4 for once a week).
   const students = db.prepare(`SELECT s.*, g.whatsapp_group_id, g.name as group_name
     FROM students s LEFT JOIN groups g ON s.group_id = g.id
-    WHERE s.group_id = ? AND s.active = 1`).all(groupId);
+    WHERE s.active = 1 AND ${db.IN_GROUP}`).all(groupId, groupId);
 
   for (const student of students) {
+    const cycle = db.cycleFor(student);
     // Check if lessons_since_payment is exactly at a cycle boundary (8, 16, 24...)
     if (student.lessons_since_payment >= cycle && student.lessons_since_payment % cycle === 0) {
       // Mark as due if currently paid

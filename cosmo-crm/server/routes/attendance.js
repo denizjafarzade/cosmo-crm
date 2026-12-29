@@ -32,11 +32,12 @@ r.get('/student/:id', handle(req => att.studentOptions(Number(req.params.id))));
 // for one still to come.
 r.post('/student/:id', handle(req => {
   const id = Number(req.params.id);
-  const { row_id, date, slot_time, state } = req.body || {};
+  const { row_id, date, slot_time, state, group_id } = req.body || {};
   if (row_id) return { ok: true, ...att.setRow(id, Number(row_id), state) };
   const s = require('../db').prepare('SELECT group_id FROM students WHERE id = ?').get(id);
-  if (!s || !s.group_id) { const e = new Error('Student is not in a group'); e.status = 400; throw e; }
-  return { ok: true, ...att.setSlot({ group_id: s.group_id, date, slot_time, marks: { [id]: state } }) };
+  const gid = Number(group_id) || (s && s.group_id);
+  if (!gid) { const e = new Error('Student is not in a group'); e.status = 400; throw e; }
+  return { ok: true, ...att.setSlot({ group_id: gid, date, slot_time, marks: { [id]: state } }) };
 }));
 
 module.exports = r;

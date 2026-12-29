@@ -367,6 +367,10 @@ for (const [col, type] of Object.entries(REG_ONLY_COLUMNS)) {
 
 // A recorded reason (agreed delay, illness, ...) suppresses overdue escalation
 // and the automatic "lessons will be stopped" warning.
+// Lessons per payment cycle for this student; NULL = the academy setting.
+// Someone who comes once a week pays for 4 lessons instead of 8.
+if (!columnExists('students', 'lessons_per_cycle')) db.exec('ALTER TABLE students ADD COLUMN lessons_per_cycle INTEGER');
+
 if (!columnExists('students', 'payment_excuse_reason')) {
   db.exec('ALTER TABLE students ADD COLUMN payment_excuse_reason TEXT');
 }
@@ -582,10 +586,20 @@ const INITIAL_PAYMENT_NOTE = 'Initial payment on enrollment';
 // is recorded later: it must not move the start of the counted lessons.
 function recordInitialPayment(studentId, amount, at) {
   if (!amount || amount <= 0) return false;
-  const cycle = parseInt(getSetting('payment_cycle_lessons') || '8', 10);
+  const cycle = cycleFor(studentId);
   db.prepare(`INSERT INTO payments (student_id, amount, lessons_covered, confirmed_at, notes)
     VALUES (?, ?, ?, ?, ?)`).run(studentId, amount, cycle, at || new Date().toISOString(), INITIAL_PAYMENT_NOTE);
   return true;
+}
+
+// Lessons in one payment cycle ("a month") for a student: their own number
+// (4 for someone who comes once a week) or the academy's setting.
+function defaultCycle() { return parseInt(getSetting('payment_cycle_lessons'), 10) || 8; }
+function cycleFor(student) {
+  const s = typeof student === 'object' && student ? student
+    : db.prepare('SELECT lessons_per_cycle FROM students WHERE id = ?').get(student);
+  const own = s && Number(s.lessons_per_cycle);
+  return own > 0 ? own : defaultCycle();
 }
 
 // Delete a payment entered by mistake (a double click, the wrong student).
@@ -621,7 +635,7 @@ function deletePayment(paymentId) {
 // paid while under one cycle, due from then on (overdue is kept: it records
 // that reminders already ran out).
 function syncPaymentStatus(studentId) {
-  const cycle = parseInt(getSetting('payment_cycle_lessons'), 10) || 8;
+  const cycle = cycleFor(studentId);
   db.prepare(`UPDATE students SET payment_status = CASE
       WHEN lessons_since_payment < ? THEN 'paid'
       WHEN payment_status = 'overdue' THEN 'overdue' ELSE 'due' END
@@ -716,7 +730,6 @@ if (!columnExists('payments', 'lessons_late')) {
 // click; confirmed_at was back-dated by an earlier version. Manual +/- changes
 // have no history, so lateness that came only from those cannot be recovered.
 function backfillLessonsLate() {
-  const cycle = parseInt(getSetting('payment_cycle_lessons'), 10) || 8;
   const countLessons = db.prepare(`SELECT COUNT(*) AS c FROM lessons
     WHERE student_id = ? AND counts_toward_payment = 1
       AND (? IS NULL OR datetime(occurred_at) > datetime(?)) AND datetime(occurred_at) <= datetime(?)`);
@@ -730,6 +743,7 @@ function backfillLessonsLate() {
       prev = at;
       carry = 0;
       if (p.notes === INITIAL_PAYMENT_NOTE) continue;
+      const cycle = cycleFor(studentId);
       // Fewer lessons covered than a full cycle means it was paid early.
       if (p.lessons_covered == null || p.lessons_covered >= cycle) carry = Math.max(0, total - cycle);
       setLate.run(carry, p.id);
@@ -743,7 +757,7 @@ function backfillLessonsLate() {
 function confirmPayment(studentId, amount, notes) {
   const student = db.prepare('SELECT lessons_since_payment FROM students WHERE id = ?').get(studentId);
   if (!student) return null;
-  const cycle = parseInt(getSetting('payment_cycle_lessons'), 10) || 8;
+  const cycle = cycleFor(studentId);
   const total = student.lessons_since_payment;
   const remainder = Math.max(0, total - cycle);
   return db.transaction(() => {
@@ -763,13 +777,13 @@ function confirmPayment(studentId, amount, notes) {
 // months in a row, up to now. Months still unpaid count as soon as they are
 // that late; one month paid in time ends the run.
 function repeatLatePayers(minLate = 3, minMonths = 3) {
-  const cycle = parseInt(getSetting('payment_cycle_lessons'), 10) || 8;
   const paymentsOf = db.prepare(`SELECT amount, lessons_late, confirmed_at, created_at FROM payments
     WHERE student_id = ? AND lessons_late IS NOT NULL ORDER BY datetime(created_at) DESC, id DESC`);
   const out = [];
   for (const s of db.prepare(`SELECT s.*, g.name AS group_name FROM students s
       LEFT JOIN groups g ON g.id = s.group_id WHERE s.active = 1`).all()) {
     const months = []; // newest first
+    const cycle = cycleFor(s);
     for (let late = s.lessons_since_payment - cycle; late >= minLate; late -= cycle) {
       months.unshift({ paid_at: null, late });
     }
@@ -797,6 +811,90 @@ db.exec(`
   );
 `);
 
+// --- Students in more than one group ---
+// A student can attend a second group (e.g. Monday with one group, Thursday
+// with another). students.group_id stays their main group; extra groups are
+// listed here. Lessons are recorded per group, and every lesson counts toward
+// the same payment cycle.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS student_groups (
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    created_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (student_id, group_id)
+  );
+`);
+// SQL condition "student s belongs to group ?"; pass the group id twice.
+const IN_GROUP = '(s.group_id = ? OR s.id IN (SELECT student_id FROM student_groups WHERE group_id = ?))';
+function groupMembers(groupId, extra = '', ...params) {
+  return db.prepare(`SELECT s.* FROM students s WHERE s.active = 1 AND ${IN_GROUP} ${extra} ORDER BY s.name, s.surname`)
+    .all(groupId, groupId, ...params);
+}
+function extraGroupIds(studentId) {
+  return db.prepare('SELECT group_id FROM student_groups WHERE student_id = ?').all(studentId).map(r => r.group_id);
+}
+function setExtraGroups(studentId, groupIds) {
+  const main = db.prepare('SELECT group_id FROM students WHERE id = ?').get(studentId);
+  const ids = [...new Set((groupIds || []).map(Number).filter(id => id > 0 && id !== (main && main.group_id)))];
+  db.transaction(() => {
+    db.prepare('DELETE FROM student_groups WHERE student_id = ?').run(studentId);
+    const ins = db.prepare('INSERT OR IGNORE INTO student_groups (student_id, group_id) SELECT ?, id FROM groups WHERE id = ?');
+    for (const g of ids) ins.run(studentId, g);
+  })();
+}
+
+// --- Academy-wide pauses (holidays, breaks) ---
+// A pause stops every lesson of every group between two dates. It is stored
+// as whole-day cancellations tagged with the pause, so everything that
+// already respects a cancelled lesson (auto-lessons, the timetable,
+// attendance, calendars, the bot) skips those days. Removing the pause
+// removes only its own cancellations.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS pauses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    reason TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+`);
+if (!columnExists('lesson_cancellations', 'pause_id')) db.exec('ALTER TABLE lesson_cancellations ADD COLUMN pause_id INTEGER');
+
+function datesBetween(start, end) {
+  const out = [];
+  const d = new Date(start + 'T00:00:00Z'), last = new Date(end + 'T00:00:00Z');
+  while (d <= last) { out.push(d.toISOString().slice(0, 10)); d.setUTCDate(d.getUTCDate() + 1); }
+  return out;
+}
+function applyPause(p, groupIds) {
+  const reason = p.reason ? `Pause: ${p.reason}` : 'Pause';
+  const has = db.prepare('SELECT 1 FROM lesson_cancellations WHERE group_id = ? AND date = ? AND slot_time IS NULL');
+  const ins = db.prepare('INSERT INTO lesson_cancellations (group_id, slot_time, date, reason, pause_id) VALUES (?, NULL, ?, ?, ?)');
+  for (const date of datesBetween(p.start_date, p.end_date)) {
+    for (const g of groupIds) if (!has.get(g, date)) ins.run(g, date, reason, p.id);
+  }
+}
+function createPause(start, end, reason) {
+  const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+  if (!ok(start) || !ok(end) || end < start) throw Object.assign(new Error('Choose a start and an end date'), { status: 400 });
+  if (datesBetween(start, end).length > 366) throw Object.assign(new Error('A pause can be at most one year long'), { status: 400 });
+  return db.transaction(() => {
+    const id = db.prepare('INSERT INTO pauses (start_date, end_date, reason) VALUES (?, ?, ?)').run(start, end, String(reason || '').slice(0, 200)).lastInsertRowid;
+    applyPause(db.prepare('SELECT * FROM pauses WHERE id = ?').get(id), db.prepare('SELECT id FROM groups').all().map(g => g.id));
+    return id;
+  })();
+}
+function deletePause(id) {
+  return db.transaction(() => {
+    db.prepare('DELETE FROM lesson_cancellations WHERE pause_id = ?').run(id);
+    return db.prepare('DELETE FROM pauses WHERE id = ?').run(id).changes > 0;
+  })();
+}
+// A group created during a pause is paused too.
+function applyPausesToGroup(groupId) {
+  for (const p of db.prepare("SELECT * FROM pauses WHERE end_date >= date('now')").all()) applyPause(p, [groupId]);
+}
+
 // student_id -> excused (true/false) for one group's slot on a local date.
 function plannedAbsences(groupId, date, slotTime) {
   const rows = db.prepare('SELECT student_id, excused FROM planned_absences WHERE group_id = ? AND date = ? AND slot_time = ?')
@@ -812,6 +910,15 @@ module.exports.plannedAbsences = plannedAbsences;
 module.exports.INITIAL_PAYMENT_NOTE = INITIAL_PAYMENT_NOTE;
 module.exports.confirmPayment = confirmPayment;
 module.exports.repeatLatePayers = repeatLatePayers;
+module.exports.cycleFor = cycleFor;
+module.exports.defaultCycle = defaultCycle;
+module.exports.IN_GROUP = IN_GROUP;
+module.exports.groupMembers = groupMembers;
+module.exports.extraGroupIds = extraGroupIds;
+module.exports.setExtraGroups = setExtraGroups;
+module.exports.createPause = createPause;
+module.exports.deletePause = deletePause;
+module.exports.applyPausesToGroup = applyPausesToGroup;
 module.exports.withinServiceWindow = withinServiceWindow;
 module.exports.getSetting = getSetting;
 module.exports.setSetting = setSetting;

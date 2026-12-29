@@ -41,7 +41,7 @@ export default function AbsenceModal({ student, onClose, onDone }) {
   const save = async () => {
     setSaving(true); setError('');
     try {
-      const body = choice.row_id ? { row_id: choice.row_id, state } : { date: choice.date, slot_time: choice.time, state };
+      const body = choice.row_id ? { row_id: choice.row_id, state } : { date: choice.date, slot_time: choice.time, group_id: choice.group_id, state };
       await api.setStudentAbsence(student.id, body);
       onDone();
     } catch (e) { setError(e.message); setSaving(false); }
